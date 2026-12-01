@@ -143,6 +143,10 @@ export function listUsers() {
   return rows.map((r) => ({ ...r, active: !isExpired(r.expiresAt, t) }));
 }
 
+export function countUsers(): number {
+  return Number(db.prepare("SELECT COUNT(*) FROM users").pluck().get());
+}
+
 /** false kalau username sudah dipakai. expiresAt null = tidak pernah kedaluwarsa. */
 export async function createUser(username: string, password: string, expiresAt: number | null = null): Promise<boolean> {
   const hash = await hashPassword(password);

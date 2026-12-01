@@ -9,6 +9,7 @@ import { renderLanding } from "./landing.js";
 import { makeSession, verifySession } from "./crypto.js";
 import {
   authenticate,
+  countUsers,
   createUser,
   deleteUser,
   listUsers,
@@ -625,7 +626,7 @@ async function sendIndex(req: FastifyRequest, reply: FastifyReply, path: string 
 app.get("/", async (req, reply) => {
   const signedIn = Boolean(principalFor(verifySession(req.cookies[COOKIE_NAME])));
   reply.header("Vary", "Cookie").header("Cache-Control", "no-store");
-  return reply.type("text/html; charset=utf-8").send(renderLanding(siteUrl(req), await uiFonts(), signedIn));
+  return reply.type("text/html; charset=utf-8").send(renderLanding(siteUrl(req), await uiFonts(), signedIn, countUsers()));
 });
 // Alamat lama: isinya sekarang bagian dari landing page.
 app.get("/about", (_req, reply) => reply.redirect("/", 301));

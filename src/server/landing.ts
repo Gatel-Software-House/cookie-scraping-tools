@@ -68,11 +68,10 @@ const NAV = [
   ["#faq", "FAQ"],
 ] as const;
 
-const FACTS: [value: string, label: string][] = [
+const STATIC_FACTS: [value: string, label: string][] = [
   ["24/7", "Background worker keeps sessions alive"],
   ["1 click", "From dashboard to cookie.json"],
   ["AES-256", "GCM encryption for every cookie"],
-  ["0", "Public sign-ups: admins create every user"],
 ];
 
 const STEPS: [title: string, text: string][] = [
@@ -594,7 +593,11 @@ const SCRIPT = `(function(){
 
 // ---------- halaman ----------
 
-export function renderLanding(base: string, fonts: LandingFonts = {}, signedIn = false): string {
+export function renderLanding(base: string, fonts: LandingFonts = {}, signedIn = false, userCount = 0): string {
+  const facts: [value: string, label: string][] = [
+    ...STATIC_FACTS,
+    [userCount.toLocaleString("en-US"), userCount === 1 ? "User account created by admins" : "User accounts created by admins"],
+  ];
   const faqLd = jsonLd({
     "@context": "https://schema.org",
     "@type": "FAQPage",
@@ -671,7 +674,7 @@ export function renderLanding(base: string, fonts: LandingFonts = {}, signedIn =
         </div>
 
         <ul class="facts">
-          ${FACTS.map(([v, l], i) => `<li class="reveal" style="--d:${i * 80}ms"><b>${esc(v)}</b><span>${esc(l)}</span></li>`).join("")}
+          ${facts.map(([v, l], i) => `<li class="reveal" style="--d:${i * 80}ms"><b>${esc(v)}</b><span>${esc(l)}</span></li>`).join("")}
         </ul>
       </section>
 
