@@ -292,7 +292,9 @@ function features(): string {
 
 const CSS = `
 *,*::before,*::after{box-sizing:border-box}
-html{scroll-behavior:smooth;scroll-padding-top:5rem;-webkit-text-size-adjust:100%;overflow-x:clip}
+*{scrollbar-width:thin;scrollbar-color:rgb(203 213 225/.07) transparent}
+@supports not (scrollbar-color:auto){::-webkit-scrollbar{width:6px;height:6px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:rgb(203 213 225/.07);border-radius:999px}::-webkit-scrollbar-thumb:hover{background:rgb(203 213 225/.16)}}
+html{color-scheme:dark;scroll-behavior:smooth;scroll-padding-top:5rem;-webkit-text-size-adjust:100%;overflow-x:clip}
 body{margin:0;min-height:100vh;color:#e8edf7;background:#070d1a;font:16px/1.65 "Geist Variable","Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;overflow-x:clip}
 a{color:inherit}
 :focus-visible{outline:2px solid #5eead4;outline-offset:3px;border-radius:6px}
