@@ -76,11 +76,11 @@ export function App() {
     navigate("/login");
   }
 
-  // Halaman login ada di /login (landing page publik di "/"). Samakan URL dengan
-  // yang tampil: belum login -> /login, sudah login tapi masih di /login -> "/".
+  // Halaman login ada di /login, dashboard di /dashboard (landing page publik di "/").
+  // Samakan URL dengan yang tampil: belum login -> /login, sudah login di /login atau "/" -> /dashboard.
   useEffect(() => {
     if (me === undefined) return;
-    const want = me ? (path === "/login" ? "/" : null) : path === "/login" ? null : "/login";
+    const want = me ? (path === "/login" || path === "/" ? "/dashboard" : null) : path === "/login" ? null : "/login";
     if (want) {
       window.history.replaceState({}, "", want);
       setPath(want);
@@ -95,7 +95,7 @@ export function App() {
           notice={sessionNotice}
           onSuccess={(who) => {
             setSessionNotice(null);
-            navigate("/");
+            navigate("/dashboard");
             setMe(who);
             toast.success("Signed in", `Welcome, ${who.username}.`);
           }}
@@ -108,7 +108,7 @@ export function App() {
   const accountId = parseAccountId(path);
   let page: React.ReactNode;
   if (accountId) {
-    page = <AccountPage accountId={accountId} onBack={() => navigate("/")} />;
+    page = <AccountPage accountId={accountId} onBack={() => navigate("/dashboard")} />;
   } else if (path === "/apps" || path.startsWith("/apps/")) {
     const appsAccountId = parseAppsAccountId(path);
     page = <AppsPage accountId={appsAccountId} onSelectAccount={(id) => navigate(`/apps/${encodeURIComponent(id)}`)} />;

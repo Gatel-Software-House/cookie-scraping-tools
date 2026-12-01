@@ -1,8 +1,8 @@
-// Landing page publik di "/" (untuk pengunjung yang belum login). Dibuat di
-// server sebagai HTML biasa: cepat, terbaca crawler tanpa JavaScript, dan
-// gayanya mengikuti halaman login (latar beranimasi, kartu kaca, font Geist).
-// JavaScript di bawah hanya untuk animasi muncul saat digulir dan navbar;
-// tanpa JS semua konten tetap tampil.
+// Landing page publik di "/" (tetap bisa diakses setelah login; tombol CTA
+// otomatis mengarah ke /dashboard). Dibuat di server sebagai HTML biasa: cepat,
+// terbaca crawler tanpa JavaScript, dan gayanya mengikuti halaman login (latar
+// beranimasi, kartu kaca, font Geist). JavaScript di bawah hanya untuk animasi
+// muncul saat digulir dan navbar; tanpa JS semua konten tetap tampil.
 import { DESCRIPTION, FAQ, NAME, esc, headTags, jsonLd } from "./seo.js";
 
 export interface LandingFonts {
@@ -594,7 +594,7 @@ const SCRIPT = `(function(){
 
 // ---------- halaman ----------
 
-export function renderLanding(base: string, fonts: LandingFonts = {}): string {
+export function renderLanding(base: string, fonts: LandingFonts = {}, signedIn = false): string {
   const faqLd = jsonLd({
     "@context": "https://schema.org",
     "@type": "FAQPage",
@@ -607,6 +607,16 @@ export function renderLanding(base: string, fonts: LandingFonts = {}): string {
   const preload = (url?: string) =>
     url ? `<link rel="preload" href="${esc(url)}" as="font" type="font/woff2" crossorigin />` : "";
 
+  const navCta = signedIn
+    ? `<a class="btn ghost sm" href="/dashboard">${icon("dashboard", 16)}Dashboard</a>`
+    : `<a class="btn ghost sm" href="/login">${icon("login", 16)}Sign in</a>`;
+  const heroCta = signedIn
+    ? `<a class="btn primary" href="/dashboard">Dashboard ${icon("arrow", 18)}</a>`
+    : `<a class="btn primary" href="/login">Open the dashboard ${icon("arrow", 18)}</a>`;
+  const finalCta = signedIn
+    ? `<a class="btn primary" href="/dashboard">Dashboard ${icon("arrow", 18)}</a>`
+    : `<a class="btn primary" href="/login">Sign in ${icon("arrow", 18)}</a>`;
+  const footerCta = signedIn ? `<a href="/dashboard">Dashboard</a>` : `<a href="/login">Sign in</a>`;
   return `<!doctype html>
 <html lang="en">
   <head>
@@ -633,7 +643,7 @@ export function renderLanding(base: string, fonts: LandingFonts = {}): string {
       <div class="wrap">
         <a class="brand" href="/" aria-label="${esc(NAME)} home">${logo("nv", 38)}<span><b>Cookie Scraping</b><small>Tools</small></span></a>
         <nav class="links" aria-label="Sections">${NAV.map(([href, label]) => `<a href="${href}">${label}</a>`).join("")}</nav>
-        <a class="btn ghost sm" href="/login">${icon("login", 16)}Sign in</a>
+        ${navCta}
       </div>
     </header>
 
@@ -642,7 +652,7 @@ export function renderLanding(base: string, fonts: LandingFonts = {}): string {
         <h1 class="hero-in">Fresh session cookies, <span class="shine">ready to import.</span></h1>
         <p class="lead hero-in d1">${esc(DESCRIPTION)}</p>
         <div class="cta hero-in d2">
-          <a class="btn primary" href="/login">Open the dashboard ${icon("arrow", 18)}</a>
+          ${heroCta}
           <a class="btn ghost" href="#features">Explore features</a>
         </div>
         <ul class="ticks hero-in d3">
@@ -732,7 +742,7 @@ export function renderLanding(base: string, fonts: LandingFonts = {}): string {
           <h2>Ready for fresh cookies?</h2>
           <p>Sign in with the account your administrator gave you and download your first cookie.json in seconds.</p>
           <div class="cta">
-            <a class="btn primary" href="/login">Sign in ${icon("arrow", 18)}</a>
+            ${finalCta}
             <a class="btn ghost" href="#how">See how it works</a>
           </div>
         </div>
@@ -743,7 +753,7 @@ export function renderLanding(base: string, fonts: LandingFonts = {}): string {
     <footer>
       <div class="wrap">
         <a class="brand" href="/" aria-label="${esc(NAME)} home">${logo("ft", 30)}<span><b>Cookie Scraping</b><small>Tools</small></span></a>
-        <nav aria-label="Footer">${NAV.map(([href, label]) => `<a href="${href}">${label}</a>`).join("")}<a href="/login">Sign in</a></nav>
+        <nav aria-label="Footer">${NAV.map(([href, label]) => `<a href="${href}">${label}</a>`).join("")}${footerCta}</nav>
         <span>© ${new Date().getFullYear()} ${esc(NAME)}</span>
       </div>
     </footer>

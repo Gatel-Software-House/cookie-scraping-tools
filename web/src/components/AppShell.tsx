@@ -14,7 +14,7 @@ import { MeContext } from "@/lib/me";
 import { toast } from "@/lib/toast";
 
 const NAV = [
-  { to: "/", label: "Dashboard", icon: LayoutDashboard, match: (p: string) => p === "/" || p.startsWith("/accounts/") },
+  { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, match: (p: string) => p === "/dashboard" || p === "/" || p.startsWith("/accounts/") },
   { to: "/apps", label: "Apps", icon: LayoutGrid, match: (p: string) => p.startsWith("/apps") },
   { to: "/logs", label: "Logs", icon: ScrollText, match: (p: string) => p === "/logs", adminOnly: true },
   { to: "/users", label: "Users", icon: Users, match: (p: string) => p === "/users", adminOnly: true },
@@ -26,11 +26,17 @@ function SidebarContent({ path, navigate }: { path: string; navigate: (to: strin
   return (
     <Sidebar className="h-full w-full rounded-none p-3 ring-0 border-r border-sidebar-border">
       <SidebarHeader>
-        <Logo className="size-9 shrink-0" />
-        <div className="min-w-0 leading-tight">
-          <div className="text-sm font-semibold tracking-tight">Cookie Scraping</div>
-          <div className="text-[11px] font-medium uppercase tracking-[0.2em] text-sidebar-foreground/60">Tools</div>
-        </div>
+        <a
+          href="/"
+          className="flex min-w-0 items-center gap-3 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sidebar-ring"
+          aria-label="Cookie Scraping Tools landing page"
+        >
+          <Logo className="size-9 shrink-0" />
+          <div className="min-w-0 leading-tight">
+            <div className="text-sm font-semibold tracking-tight">Cookie Scraping</div>
+            <div className="text-[11px] font-medium uppercase tracking-[0.2em] text-sidebar-foreground/60">Tools</div>
+          </div>
+        </a>
       </SidebarHeader>
 
       <SidebarSection label="Menu">

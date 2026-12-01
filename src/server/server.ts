@@ -620,16 +620,16 @@ async function sendIndex(req: FastifyRequest, reply: FastifyReply, path: string 
     .send(renderIndex(html, siteUrl(req), path));
 }
 
-// "/": landing page untuk pengunjung, aplikasi untuk yang sudah login. Halaman
-// login aplikasi ada di /login (lewat setNotFoundHandler, tidak diindeks).
+// "/": landing page publik (tetap bisa diakses setelah login; tombol CTA
+// otomatis mengarah ke /dashboard). Halaman aplikasi ada di /dashboard, /login, dst.
 app.get("/", async (req, reply) => {
-  reply.header("Vary", "Cookie").header("Cache-Control", "no-cache");
-  if (principalFor(verifySession(req.cookies[COOKIE_NAME]))) return sendIndex(req, reply, "/");
-  return reply.type("text/html; charset=utf-8").send(renderLanding(siteUrl(req), await uiFonts()));
+  const signedIn = Boolean(principalFor(verifySession(req.cookies[COOKIE_NAME])));
+  reply.header("Vary", "Cookie").header("Cache-Control", "no-store");
+  return reply.type("text/html; charset=utf-8").send(renderLanding(siteUrl(req), await uiFonts(), signedIn));
 });
 // Alamat lama: isinya sekarang bagian dari landing page.
 app.get("/about", (_req, reply) => reply.redirect("/", 301));
-app.get("/index.html", (req, reply) => sendIndex(req, reply, "/"));
+app.get("/index.html", (req, reply) => sendIndex(req, reply, null));
 
 const publicPages = [
   ["/robots.txt", "text/plain; charset=utf-8", renderRobots],
