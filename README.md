@@ -278,7 +278,8 @@ schema.org data that search engines and chat apps read, and serves:
 
 | Address | Content |
 |---|---|
-| `/` | Landing page for visitors (features, dashboard preview, FAQ), readable without JavaScript. Signed-in users get the dashboard here instead |
+| `/` | Landing page (features, dashboard preview, FAQ), readable without JavaScript. Signed-in users still see it, with buttons pointing to `/dashboard` |
+| `/dashboard` | Main dashboard after sign-in (not indexed) |
 | `/login` | Sign-in page of the dashboard (not indexed) |
 | `/about` | Old address, redirects to `/` |
 | `/robots.txt` | Allows crawling, except `/api/` |
