@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "Cookie Export & Import",
+  "version": "1.0.1",
+  "description": "Secure, local-only cookie export and import for authorized domains using official chrome.cookies API.",
+  "icons": {
+    "16": "icons/icon16.svg",
+    "48": "icons/icon48.svg",
+    "128": "icons/icon128.svg"
+  },
+  "action": {
+    "default_popup": "src/popup/index.html",
+    "default_icon": {
+      "16": "icons/icon16.svg",
+      "48": "icons/icon48.svg",
+      "128": "icons/icon128.svg"
+    }
+  },
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "permissions": [
+    "cookies",
+    "activeTab",
+    "tabs"
+  ],
+  "optional_permissions": [
+    "management"
+  ],
+  "optional_host_permissions": [
+    "*://*/*"
+  ]
+}

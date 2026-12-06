@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cookie Import Manager</title>
+  <link rel="stylesheet" href="manager.css">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>🍪 Cookie Import Manager</h1>
+      <p class="subtitle">Impor cookie dari file backup JSON</p>
+    </header>
+
+    <main>
+      <!-- Step 1: File Upload -->
+      <section id="step-upload" class="step active">
+        <h2>1. Pilih File Backup</h2>
+        <div class="dropzone" id="dropzone">
+          <div class="dropzone-content">
+            <span class="dropzone-icon">📁</span>
+            <p>Drag & drop file JSON atau</p>
+            <button id="file-pick-btn" class="btn btn-outline">Pilih File</button>
+            <input type="file" id="file-input" accept=".json" hidden>
+          </div>
+        </div>
+        <div id="file-info" class="info-box hidden">
+          <strong>File:</strong> <span id="file-name"></span><br>
+          <strong>Ukuran:</strong> <span id="file-size"></span>
+        </div>
+        <div id="file-error" class="message error hidden"></div>
+      </section>
+
+      <!-- Step 2: Preview & Configure -->
+      <section id="step-preview" class="step hidden">
+        <h2>2. Preview & Konfigurasi</h2>
+
+        <div class="config-panel">
+          <div class="config-row">
+            <label for="target-store">Target Cookie Store:</label>
+            <select id="target-store"></select>
+          </div>
+          <div class="config-row">
+            <label>Strategi Konflik:</label>
+            <div class="radio-group">
+              <label>
+                <input type="radio" name="conflict" value="skip-existing" checked>
+                <span>Merge + Lewati yang sudah ada</span>
+              </label>
+              <label>
+                <input type="radio" name="conflict" value="overwrite-selected">
+                <span>Merge + Timpa yang dipilih</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="summary-panel">
+          <h3>Ringkasan</h3>
+          <div class="stats-grid">
+            <div class="stat"><span id="stat-total" class="stat-value">0</span><span class="stat-label">Total</span></div>
+            <div class="stat"><span id="stat-pending" class="stat-value">0</span><span class="stat-label">Pending</span></div>
+            <div class="stat"><span id="stat-skipped" class="stat-value">0</span><span class="stat-label">Lewati</span></div>
+            <div class="stat"><span id="stat-invalid" class="stat-value">0</span><span class="stat-label">Invalid</span></div>
+            <div class="stat"><span id="stat-conflicts" class="stat-value">0</span><span class="stat-label">Konflik</span></div>
+          </div>
+
+          <div class="domain-list">
+            <h4>Domain dalam file:</h4>
+            <ul id="domain-list"></ul>
+          </div>
+        </div>
+
+        <!-- Cookie Table -->
+        <div class="table-controls">
+          <input type="text" id="filter-input" placeholder="Filter domain/nama..." class="filter-input">
+          <select id="filter-status">
+            <option value="">Semua status</option>
+            <option value="pending">Pending</option>
+            <option value="skipped">Lewati</option>
+            <option value="invalid">Invalid</option>
+          </select>
+        </div>
+
+        <div class="table-container">
+          <table id="cookie-table">
+            <thead>
+              <tr>
+                <th><input type="checkbox" id="select-all"></th>
+                <th>Nama</th>
+                <th>Domain</th>
+                <th>Path</th>
+                <th>Atribut</th>
+                <th>Value</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="cookie-tbody"></tbody>
+          </table>
+        </div>
+
+        <div id="pagination" class="pagination"></div>
+
+        <div class="action-bar">
+          <button id="grant-permission-btn" class="btn btn-outline">🔑 Berikan Izin Domain</button>
+          <div class="spacer"></div>
+          <button id="back-btn" class="btn btn-outline">← Kembali</button>
+          <button id="apply-btn" class="btn btn-primary">▶ Terapkan Import</button>
+        </div>
+      </section>
+
+      <!-- Step 3: Progress -->
+      <section id="step-progress" class="step hidden">
+        <h2>3. Proses Import</h2>
+        <div class="progress-container">
+          <div class="progress-bar">
+            <div id="progress-fill" class="progress-fill" style="width: 0%"></div>
+          </div>
+          <p id="progress-text">0 / 0</p>
+        </div>
+        <div class="action-bar">
+          <button id="cancel-btn" class="btn btn-danger">✖ Batalkan</button>
+        </div>
+      </section>
+
+      <!-- Step 4: Results -->
+      <section id="step-results" class="step hidden">
+        <h2>4. Hasil Import</h2>
+        <div class="results-summary">
+          <div class="stats-grid">
+            <div class="stat stat-success"><span id="result-created" class="stat-value">0</span><span class="stat-label">Dibuat</span></div>
+            <div class="stat stat-success"><span id="result-updated" class="stat-value">0</span><span class="stat-label">Diperbarui</span></div>
+            <div class="stat stat-info"><span id="result-skipped" class="stat-value">0</span><span class="stat-label">Dilewati</span></div>
+            <div class="stat stat-error"><span id="result-failed" class="stat-value">0</span><span class="stat-label">Gagal</span></div>
+            <div class="stat stat-warn"><span id="result-invalid" class="stat-value">0</span><span class="stat-label">Invalid</span></div>
+          </div>
+        </div>
+
+        <div class="table-container">
+          <table id="results-table">
+            <thead>
+              <tr>
+                <th>Nama</th>
+                <th>Domain</th>
+                <th>Status</th>
+                <th>Alasan</th>
+              </tr>
+            </thead>
+            <tbody id="results-tbody"></tbody>
+          </table>
+        </div>
+
+        <div class="action-bar">
+          <button id="download-report-btn" class="btn btn-outline">📋 Download Laporan</button>
+          <button id="refresh-page-btn" class="btn btn-outline">🔄 Refresh Tab Aktif</button>
+          <div class="spacer"></div>
+          <button id="new-import-btn" class="btn btn-primary">Import Baru</button>
+        </div>
+      </section>
+
+      <!-- Warning Banner -->
+      <div id="warning-banner" class="message warning hidden">
+        ⚠️ File cookie berisi data sesi sensitif. Jangan bagikan file ini kepada pihak yang tidak terpercaya.
+      </div>
+    </main>
+  </div>
+
+  <script type="module" src="manager.ts"></script>
+</body>
+</html>

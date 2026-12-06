@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+*.lock
+.vscode/
+.idea/
+
+# Bundel ekstensi pihak ketiga (referensi lokal, jangan didistribusikan)
+Extension - Premium Portal*/
+*.zip
