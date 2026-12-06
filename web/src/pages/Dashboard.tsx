@@ -225,7 +225,7 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
                   </Button>
                   <Button variant="secondary" onClick={() => setBackupOpen(true)}>
                     <Archive className="size-4" />
-                    <span className="hidden sm:inline">Backup cookies</span>
+                    <span className="hidden sm:inline">Backup app cookies</span>
                   </Button>
                 </div>
               )}

@@ -104,11 +104,18 @@ export const config = {
   },
 
   backup: {
-    // Jeda antar akun saat backup/crawling massal cookie, supaya tidak terlihat
-    // seperti bot yang menembak login berturut-turut (bisa memicu ban).
+    // Jeda antar request saat job backup app cookie berjalan, supaya tidak
+    // terlihat seperti bot yang menembak provider berturut-turut.
     delaySec: num(env.BACKUP_DELAY_SEC, 30),
     minDelaySec: 5,
     maxDelaySec: 900,
+    // Batas percobaan ambil cookie per akun portal + app dalam 24 jam
+    // (mis. Netflix: 10 akun/24 jam). Berlaku untuk backup otomatis; percobaan
+    // manual "Get" ikut dihitung supaya kuotanya tidak terlampaui.
+    appDailyCap: num(env.BACKUP_APP_DAILY_CAP, 10),
+    minAppDailyCap: 1,
+    maxAppDailyCap: 100,
+    capWindowSec: 24 * 3600,
   },
 
   get accounts(): AccountConfig[] {

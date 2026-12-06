@@ -171,9 +171,10 @@ export function listPortalAppsLive(accessToken: string) {
 type GetCookiesResult = { ok: true; cookies: EditorCookie[] } | { ok: false; error: string };
 
 /**
- * Ambil cookie 1 item spesifik. HANYA dipanggil atas aksi eksplisit pengguna
- * (klik "Get" di dashboard) -- beberapa app punya limit harian (mis. Netflix
- * 10x/24 jam di sisi portal), jangan pernah dipanggil otomatis/massal.
+ * Ambil cookie 1 item spesifik. Dipanggil dari tombol "Get" manual dan dari job
+ * "Backup app cookies" -- yang terakhir berjalan berurutan dengan jeda dan
+ * batas harian per app. Beberapa app punya limit harian (mis. Netflix 10x/24
+ * jam); jangan pernah memanggilnya paralel atau tanpa batas.
  */
 export function fetchItemCookiesLive(accessToken: string, itemId: string) {
   return runPython<{ ok: true; cookies: EditorCookie[] }>("apps_client.py", { mode: "get-cookies", accessToken, itemId });

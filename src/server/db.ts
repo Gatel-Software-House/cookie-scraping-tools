@@ -79,9 +79,10 @@ CREATE TABLE IF NOT EXISTS portal_items (
 );
 CREATE INDEX IF NOT EXISTS idx_items_app ON portal_items(account_id, app_id);
 
--- Hasil fetch cookie per item -- HANYA terisi lewat aksi manual "Get" di
--- dashboard (lihat accounts.ts/server.ts), tidak pernah lewat worker otomatis,
--- supaya tidak melanggar limit harian per-app (mis. Netflix 10x/24 jam).
+-- Hasil fetch cookie per item -- terisi lewat aksi manual "Get" di dashboard
+-- ATAU job "Backup app cookies" (berurutan, dengan jeda + batas harian per app),
+-- lihat accounts.ts/backup.ts. TIDAK pernah lewat worker otomatis, supaya tidak
+-- melanggar limit harian per-app (mis. Netflix 10x/24 jam).
 CREATE TABLE IF NOT EXISTS item_cookie_snapshots (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   account_id TEXT NOT NULL,
@@ -91,6 +92,21 @@ CREATE TABLE IF NOT EXISTS item_cookie_snapshots (
   captured_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_item_cookie ON item_cookie_snapshots(account_id, item_id, id DESC);
+
+-- Catatan setiap percobaan ambil cookie per item -- baik lewat tombol "Get"
+-- manual maupun job backup otomatis. Dipakai untuk menegakkan batas harian per
+-- app (mis. Netflix: 10 akun / 24 jam). Dihitung per akun portal + app tanpa
+-- melihat sukses/gagal, karena provider tetap menghitung percobaannya.
+CREATE TABLE IF NOT EXISTS item_fetch_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id TEXT NOT NULL,
+  app_id TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  ok INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_item_fetch_app ON item_fetch_events(account_id, app_id, at DESC);
+CREATE INDEX IF NOT EXISTS idx_item_fetch_at ON item_fetch_events(at);
 
 -- Kredensial (username/password) untuk item app bertipe "autofill" (mis.
 -- MediaFire, QuillBot, Bloomberg) -- app ini membagikan akun lewat

@@ -46,13 +46,14 @@ import {
   latestItemCreds,
   latestCookies,
   recentRuns,
+  recordItemFetch,
   syncAccountsFromEnv,
   updateAccount,
   type AccountRow,
 } from "./accounts.js";
 import { fetchItemCookiesLive, fetchItemCredsLive, fetchListAccountsLive } from "./portal.js";
 import { refreshAccountLocked } from "./refresh.js";
-import { buildBackupBundle, cancelBackup, defaultDelaySec, getBackupJob, startBackup } from "./backup.js";
+import { buildAppsBundle, cancelBackup, defaultDailyCap, defaultDelaySec, getBackupJob, getBackupPreview, startBackup } from "./backup.js";
 import { logRun } from "./db.js";
 import { KEEP_ACCESS_LOGS, listAccessLogs, logAccess } from "./access.js";
 import { BusyError, apiLimiter, passwordGate, refundAttempt, requestLimiter, takeAttempt } from "./ratelimit.js";
@@ -556,7 +557,7 @@ app.post<{ Params: { id: string } }>("/api/accounts/:id/refresh", async (req, re
  * Trigger login ulang untuk SEMUA akun aktif, satu per satu (bukan paralel,
  * supaya tidak membebani backend sekaligus). Akun pertama (primary) tetap
  * dicoba walau akun lain gagal -- kegagalan 1 akun tidak menghentikan yang lain.
- * Untuk crawling massal dengan jeda anti-ban, gunakan Backup cookies (di bawah).
+ * Untuk crawling massal dengan jeda anti-ban, gunakan Backup app cookies (di bawah).
  */
 app.post("/api/accounts/refresh-all", async () => {
   const accounts = listAccounts();
@@ -568,72 +569,92 @@ app.post("/api/accounts/refresh-all", async () => {
   return { results };
 });
 
-// ---------- backup cookie semua akun (admin) ----------
+// ---------- backup cookie APP (admin) ----------
 //
-// Login ulang berurutan dengan jeda (default BACKUP_DELAY_SEC) lalu unduh satu
-// bundel JSON. Job berjalan di latar belakang supaya request HTTP tidak
-// menggantung selama proses crawling.
+// Berbeda dari tombol "Get" per item: job ini memindai katalog app tiap akun,
+// mengambil cookie item yang belum punya snapshot satu per satu dengan jeda,
+// berhenti di batas harian per app, lalu menyiapkan satu bundel unduhan.
+// Berjalan di latar belakang supaya request HTTP tidak menggantung.
 
-app.post<{ Body: { delaySec?: unknown } }>("/api/backup/cookies/start", async (req, reply) => {
-  let delaySec = defaultDelaySec();
-  if (req.body?.delaySec !== undefined) {
-    const n = Number(req.body.delaySec);
-    if (!Number.isFinite(n)) {
-      reply.code(400);
-      return { error: "delaySec must be a number" };
-    }
-    delaySec = Math.floor(n);
-    if (delaySec < config.backup.minDelaySec || delaySec > config.backup.maxDelaySec) {
-      reply.code(400);
-      return { error: `Delay must be between ${config.backup.minDelaySec} and ${config.backup.maxDelaySec} seconds` };
-    }
+/** Angka bulat dari body/query, atau null kalau bukan angka. */
+function readInt(value: unknown, fallback: number): number | null {
+  if (value === undefined || value === null || value === "") return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  return Math.floor(n);
+}
+
+app.post<{ Body: { delaySec?: unknown; dailyCap?: unknown } }>("/api/backup/apps/start", async (req, reply) => {
+  const delaySec = readInt(req.body?.delaySec, defaultDelaySec());
+  if (delaySec === null || delaySec < config.backup.minDelaySec || delaySec > config.backup.maxDelaySec) {
+    reply.code(400);
+    return { error: `Delay must be between ${config.backup.minDelaySec} and ${config.backup.maxDelaySec} seconds` };
   }
-  const res = startBackup(delaySec);
+  const dailyCap = readInt(req.body?.dailyCap, defaultDailyCap());
+  if (dailyCap === null || dailyCap < config.backup.minAppDailyCap || dailyCap > config.backup.maxAppDailyCap) {
+    reply.code(400);
+    return {
+      error: `Daily cap must be between ${config.backup.minAppDailyCap} and ${config.backup.maxAppDailyCap} per app per 24 hours`,
+    };
+  }
+  const res = startBackup({ delaySec, dailyCap });
   if (!res.ok) {
     reply.code(409);
     return { error: res.error };
   }
   logAccess(req, "backup", {
     ok: true,
-    message: `Backup started: ${res.job.total} account(s), ${delaySec}s delay`,
+    message: `App cookie backup started: ${res.job.totalItems} item(s), ${delaySec}s delay, cap ${dailyCap}/app/24h`,
   });
   return { ok: true, job: res.job };
 });
 
-app.get("/api/backup/cookies/status", async () => {
+app.get<{ Querystring: { delaySec?: string; dailyCap?: string } }>("/api/backup/apps/status", async (req) => {
   const job = getBackupJob();
-  return { job, defaultDelaySec: defaultDelaySec(), minDelaySec: config.backup.minDelaySec, maxDelaySec: config.backup.maxDelaySec };
+  const rawDelay = readInt(req.query.delaySec, job?.delaySec ?? defaultDelaySec()) ?? defaultDelaySec();
+  const rawCap = readInt(req.query.dailyCap, job?.dailyCap ?? defaultDailyCap()) ?? defaultDailyCap();
+  const delaySec = Math.min(Math.max(rawDelay, config.backup.minDelaySec), config.backup.maxDelaySec);
+  const dailyCap = Math.min(Math.max(rawCap, config.backup.minAppDailyCap), config.backup.maxAppDailyCap);
+  return {
+    job,
+    defaultDelaySec: defaultDelaySec(),
+    minDelaySec: config.backup.minDelaySec,
+    maxDelaySec: config.backup.maxDelaySec,
+    defaultDailyCap: defaultDailyCap(),
+    minDailyCap: config.backup.minAppDailyCap,
+    maxDailyCap: config.backup.maxAppDailyCap,
+    preview: getBackupPreview(delaySec, dailyCap),
+  };
 });
 
-app.post("/api/backup/cookies/cancel", async (req, reply) => {
+app.post("/api/backup/apps/cancel", async (req, reply) => {
   if (!cancelBackup()) {
     reply.code(409);
     return { error: "No backup is running" };
   }
-  logAccess(req, "backup", { ok: true, message: "Backup cancelled by admin" });
+  logAccess(req, "backup", { ok: true, message: "App cookie backup cancelled by admin" });
   return { ok: true };
 });
 
-/** Unduh bundel cookie terbaru semua akun aktif (siap disimpan sebagai backup). */
-app.get("/api/backup/cookies.json", async (req, reply) => {
-  const bundle = buildBackupBundle();
-  const cookieCount = bundle.accounts.reduce((n, a) => n + a.cookieCount, 0);
+/** Unduh bundel semua cookie app yang sudah tersimpan (tanpa memanggil provider). */
+app.get("/api/backup/apps.json", async (req, reply) => {
+  const bundle = buildAppsBundle();
   logAccess(req, "backup", {
     ok: true,
-    cookieCount,
-    message: `Downloaded cookie backup (${bundle.accountCount} account(s))`,
+    cookieCount: bundle.cookieCount,
+    message: `Downloaded app cookie bundle (${bundle.accountCount} account(s), ${bundle.itemCount} item(s))`,
   });
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
   reply.header("Cache-Control", "no-store");
-  reply.header("Content-Disposition", `attachment; filename="cookie-backup-${stamp}.json"`);
+  reply.header("Content-Disposition", `attachment; filename="cookie-backup-apps-${stamp}.json"`);
   return bundle;
 });
 
 /**
- * Ambil cookie untuk 1 item -- SELALU manual (dipicu tombol "Get" di
- * dashboard), tidak pernah otomatis. Beberapa app (mis. Netflix) punya limit
- * harian di sisi portal untuk klaim item baru; endpoint ini hanya dipanggil
- * sekali per klik pengguna.
+ * Ambil cookie untuk 1 item. Dipicu tombol "Get" manual di dashboard ATAU job
+ * "Backup app cookies" (yang berjalan berurutan dengan jeda + batas harian per
+ * app). Beberapa app (mis. Netflix) punya limit harian di sisi portal; endpoint
+ * ini tidak boleh dipanggil paralel atau tanpa batas.
  */
 app.post<{ Params: { id: string; itemId: string } }>("/api/accounts/:id/items/:itemId/fetch", USER, async (req, reply) => {
   const { id: accountId, itemId } = req.params;
@@ -656,6 +677,8 @@ app.post<{ Params: { id: string; itemId: string } }>("/api/accounts/:id/items/:i
     return { error: "No valid login session for this account yet. Wait for the worker to sign in." };
   }
   const res = await fetchItemCookiesLive(accessToken, itemId);
+  // Percobaan manual ikut dihitung ke batas harian per app, sama seperti backup.
+  recordItemFetch(accountId, item.app_id, itemId, res.ok);
   if (!res.ok) {
     markItemFetch(accountId, itemId, { error: res.error });
     logRun(accountId, "item-fetch", false, `${itemLabel}: ${res.error}`, Date.now() - t0);

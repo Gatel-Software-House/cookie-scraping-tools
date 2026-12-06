@@ -359,19 +359,38 @@ npm run build
 pm2 restart cookie-vault-web cookie-vault-worker
 ```
 
+Optional app-cookie backup settings (defaults are fine):
+
+```bash
+grep -q '^BACKUP_DELAY_SEC=' .env || echo 'BACKUP_DELAY_SEC=30' >> .env
+grep -q '^BACKUP_APP_DAILY_CAP=' .env || echo 'BACKUP_APP_DAILY_CAP=10' >> .env
+```
+
 **Check:** both processes are `online` in `pm2 status`, and the dashboard opens
 without a blank page (see Troubleshooting #3 if it does).
 
 ## 13. Adding or changing source accounts
 
-Edit `.env`, add or change `ACCOUNT_N_LABEL/EMAIL/PASSWORD`, then:
+Accounts can be added from the dashboard (admin → **Add account**; stored in
+SQLite with an encrypted password, picked up on the next worker tick) or from
+`.env` with `ACCOUNT_N_LABEL/EMAIL/PASSWORD`. After editing `.env`:
 
 ```bash
 pm2 restart cookie-vault-worker cookie-vault-web
 ```
 
-The first account (`ACCOUNT_1_...`) is marked **Primary** in the dashboard; it
-keeps being retried even when other accounts fail.
+The first `.env` account (`ACCOUNT_1_...`) is marked **Primary** in the dashboard;
+it keeps being retried even when other accounts fail.
+
+## 13.1 Backing up app cookies
+
+Dashboard → **Backup app cookies** fetches cookies for app items that do not have
+a snapshot yet (Netflix, Canva, ChatGPT, …). It runs sequentially with
+`BACKUP_DELAY_SEC` between requests and stops each app at
+`BACKUP_APP_DAILY_CAP` fetches per 24 hours (manual **Get** clicks count too).
+**Download bundle** then saves everything as `cookie-vault-apps/v1` JSON.
+The job lives in the web process, so a `pm2 restart cookie-vault-web` cancels a
+running backup — wait for it to finish or download the current bundle first.
 
 ## 14. Troubleshooting
 

@@ -24,8 +24,10 @@ Endpoint (semua butuh header Authorization: Bearer <accessToken>):
 PENTING: beberapa app (terbukti dari teks di dalam kode ekstensi sendiri,
 mis. Netflix: "dibatasi untuk pilih 10 akun dalam 24 jam") punya limit
 pengambilan per hari. JANGAN panggil get-cookies untuk semua item sekaligus
-secara otomatis -- hanya dipanggil satu-persatu, atas aksi eksplisit (klik
-"Get" di dashboard), supaya tidak membakar kuota / memicu banned.
+tanpa jeda. Pemanggilan massal hanya boleh lewat job "Backup app cookies" di
+server, yang berjalan berurutan, memberi jeda antar request, dan berhenti di
+batas harian per akun+app (lihat src/server/backup.ts). Jika tidak, kuota bisa
+habis / akun kena banned.
 
 Protokol CLI: baca satu baris JSON dari stdin, tulis satu baris JSON ke stdout.
 

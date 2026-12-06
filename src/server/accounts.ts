@@ -208,15 +208,21 @@ export interface SnapshotInfo {
   cookies: EditorCookie[];
   capturedAt: number;
   cookieCount: number;
+  expiresAt: number | null;
 }
 
 /** Snapshot cookie terbaru + waktu pengambilan (dipakai untuk bundel backup). */
 export function latestSnapshot(accountId: string): SnapshotInfo | null {
   const row = db
-    .prepare("SELECT cookies_enc, captured_at, cookie_count FROM snapshots WHERE account_id=? ORDER BY id DESC LIMIT 1")
-    .get(accountId) as { cookies_enc: string; captured_at: number; cookie_count: number } | undefined;
+    .prepare("SELECT cookies_enc, captured_at, cookie_count, expires_at FROM snapshots WHERE account_id=? ORDER BY id DESC LIMIT 1")
+    .get(accountId) as { cookies_enc: string; captured_at: number; cookie_count: number; expires_at: number | null } | undefined;
   if (!row) return null;
-  return { cookies: JSON.parse(decrypt(row.cookies_enc)), capturedAt: row.captured_at, cookieCount: row.cookie_count };
+  return {
+    cookies: JSON.parse(decrypt(row.cookies_enc)),
+    capturedAt: row.captured_at,
+    cookieCount: row.cookie_count,
+    expiresAt: row.expires_at,
+  };
 }
 
 export interface PortalAppInput {
@@ -398,11 +404,63 @@ export function saveItemCookies(accountId: string, itemId: string, cookies: Edit
 }
 
 export function latestItemCookies(accountId: string, itemId: string): EditorCookie[] | null {
+  return latestItemSnapshot(accountId, itemId)?.cookies ?? null;
+}
+
+export interface ItemSnapshotInfo {
+  cookies: EditorCookie[];
+  capturedAt: number;
+  cookieCount: number;
+}
+
+/** Cek cepat apakah item sudah punya snapshot (tanpa mendekripsi cookie). */
+export function hasItemSnapshot(accountId: string, itemId: string): boolean {
+  return !!db
+    .prepare("SELECT 1 FROM item_cookie_snapshots WHERE account_id=? AND item_id=? LIMIT 1")
+    .get(accountId, itemId);
+}
+
+/** Snapshot cookie terbaru 1 item app + waktu pengambilan (untuk bundel backup). */
+export function latestItemSnapshot(accountId: string, itemId: string): ItemSnapshotInfo | null {
   const row = db
-    .prepare("SELECT cookies_enc FROM item_cookie_snapshots WHERE account_id=? AND item_id=? ORDER BY id DESC LIMIT 1")
-    .get(accountId, itemId) as { cookies_enc: string } | undefined;
+    .prepare(
+      "SELECT cookies_enc, cookie_count, captured_at FROM item_cookie_snapshots WHERE account_id=? AND item_id=? ORDER BY id DESC LIMIT 1",
+    )
+    .get(accountId, itemId) as { cookies_enc: string; cookie_count: number; captured_at: number } | undefined;
   if (!row) return null;
-  return JSON.parse(decrypt(row.cookies_enc));
+  return {
+    cookies: JSON.parse(decrypt(row.cookies_enc)),
+    cookieCount: row.cookie_count,
+    capturedAt: row.captured_at,
+  };
+}
+
+/**
+ * Catat satu percobaan ambil cookie item (manual "Get" maupun backup otomatis).
+ * Dipakai untuk batas harian per app; kegagalan tetap dihitung karena provider
+ * biasanya tetap memotong kuota untuk percobaan yang ditolak.
+ */
+export function recordItemFetch(accountId: string, appId: string, itemId: string, ok: boolean) {
+  const t = now();
+  db.prepare("INSERT INTO item_fetch_events(account_id, app_id, item_id, at, ok) VALUES (?,?,?,?,?)").run(
+    accountId,
+    appId,
+    itemId,
+    t,
+    ok ? 1 : 0,
+  );
+  // Rumah tangga sederhana: event lebih lama dari 7 hari tidak dipakai lagi.
+  db.prepare("DELETE FROM item_fetch_events WHERE at < ?").run(t - 7 * 24 * 3600);
+}
+
+/** Jumlah percobaan ambil cookie untuk 1 app dalam jendela waktu terakhir. */
+export function countItemFetches(accountId: string, appId: string, windowSec = 24 * 3600): number {
+  const since = now() - windowSec;
+  return (
+    db
+      .prepare("SELECT COUNT(*) AS n FROM item_fetch_events WHERE account_id=? AND app_id=? AND at>=?")
+      .get(accountId, appId, since) as { n: number }
+  ).n;
 }
 
 export function recentRuns(limit = 50) {

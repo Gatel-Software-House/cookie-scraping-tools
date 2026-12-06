@@ -15,28 +15,53 @@ export interface AccountDto {
   source: "env" | "ui";
 }
 
-export interface BackupResultDto {
-  id: string;
-  label: string;
-  ok: boolean;
-  error?: string;
+export type BackupItemOutcome = "fetched" | "capped" | "error";
+
+export interface BackupItemResultDto {
+  accountId: string;
+  accountLabel: string;
+  appId: string;
+  appName: string;
+  itemId: string;
+  itemName: string;
+  outcome: BackupItemOutcome;
   cookieCount?: number;
+  error?: string;
 }
 
 export interface BackupJobDto {
   id: string;
   status: "running" | "done" | "cancelled" | "failed";
   delaySec: number;
-  total: number;
+  dailyCap: number;
+  accounts: number;
+  apps: number;
+  totalItems: number;
   completed: number;
-  currentId: string | null;
-  currentLabel: string | null;
+  fetched: number;
+  existing: number;
+  capped: number;
+  failed: number;
+  currentAccountId: string | null;
+  currentAccountLabel: string | null;
+  currentAppName: string | null;
+  currentItemName: string | null;
   startedAt: number;
   updatedAt: number;
   finishedAt: number | null;
   nextRunAt: number | null;
-  results: BackupResultDto[];
+  results: BackupItemResultDto[];
   error?: string;
+}
+
+export interface BackupPreviewDto {
+  accounts: number;
+  apps: number;
+  items: number;
+  ready: number;
+  fetchable: number;
+  capped: number;
+  estimatedMinutes: number;
 }
 
 export interface BackupStatusDto {
@@ -44,6 +69,10 @@ export interface BackupStatusDto {
   defaultDelaySec: number;
   minDelaySec: number;
   maxDelaySec: number;
+  defaultDailyCap: number;
+  minDailyCap: number;
+  maxDailyCap: number;
+  preview: BackupPreviewDto;
 }
 
 export interface AppDto {
@@ -193,11 +222,20 @@ export const api = {
   updateAccount: (accountId: string, patch: { label?: string; email?: string; password?: string; active?: boolean }) =>
     req<AccountDto>(`/api/accounts/${accountId}`, { method: "PUT", body: JSON.stringify(patch) }),
   deleteAccount: (accountId: string) => req<{ ok: true }>(`/api/accounts/${accountId}`, { method: "DELETE" }),
-  backupStatus: () => req<BackupStatusDto>("/api/backup/cookies/status"),
-  startBackup: (delaySec: number) =>
-    req<{ ok: true; job: BackupJobDto }>("/api/backup/cookies/start", { method: "POST", body: JSON.stringify({ delaySec }) }),
-  cancelBackup: () => req<{ ok: true }>("/api/backup/cookies/cancel", { method: "POST", body: "{}" }),
-  backupUrl: () => "/api/backup/cookies.json",
+  backupStatus: (delaySec?: number, dailyCap?: number) => {
+    const q = new URLSearchParams();
+    if (delaySec !== undefined) q.set("delaySec", String(delaySec));
+    if (dailyCap !== undefined) q.set("dailyCap", String(dailyCap));
+    const s = q.toString();
+    return req<BackupStatusDto>(`/api/backup/apps/status${s ? `?${s}` : ""}`);
+  },
+  startBackup: (delaySec: number, dailyCap: number) =>
+    req<{ ok: true; job: BackupJobDto }>("/api/backup/apps/start", {
+      method: "POST",
+      body: JSON.stringify({ delaySec, dailyCap }),
+    }),
+  cancelBackup: () => req<{ ok: true }>("/api/backup/apps/cancel", { method: "POST", body: "{}" }),
+  backupUrl: () => "/api/backup/apps.json",
   apps: (accountId: string) => req<AppDto[]>(`/api/accounts/${accountId}/apps`),
   items: (accountId: string, appId: string) => req<ItemDto[]>(`/api/accounts/${accountId}/apps/${encodeURIComponent(appId)}/items`),
   fetchItemCookies: (accountId: string, itemId: string) =>
