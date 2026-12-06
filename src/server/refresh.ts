@@ -12,8 +12,10 @@ export async function refreshAccount(
   source: "worker" | "manual" = "worker",
 ): Promise<{ ok: boolean; error?: string; cookieCount?: number }> {
   const acc = getAccount(accountId);
+  if (!acc) return { ok: false, error: "Account not found" };
+  if (!acc.active) return { ok: false, error: "Account is disabled. Enable it first." };
   const creds = credentialsFor(accountId);
-  if (!acc || !creds) return { ok: false, error: "Account not found / not defined in .env" };
+  if (!creds) return { ok: false, error: "Account has no usable credentials (check .env / re-enter the password)" };
 
   const tag = source === "manual" ? "manual (dashboard button)" : "automatic (worker)";
   const t0 = Date.now();
@@ -55,4 +57,23 @@ export async function refreshAccount(
   }
 
   return { ok: true, cookieCount: res.cookies.length };
+}
+
+/**
+ * Serialisasi per akun DI DALAM proses web: tombol Refresh, Refresh All, dan
+ * job backup tidak boleh menembak login akun yang sama bersamaan.
+ */
+const inFlight = new Set<string>();
+
+export async function refreshAccountLocked(
+  accountId: string,
+  source: "worker" | "manual" = "manual",
+): Promise<{ ok: boolean; error?: string; cookieCount?: number }> {
+  if (inFlight.has(accountId)) return { ok: false, error: "This account is already being refreshed, please wait." };
+  inFlight.add(accountId);
+  try {
+    return await refreshAccount(accountId, source);
+  } finally {
+    inFlight.delete(accountId);
+  }
 }

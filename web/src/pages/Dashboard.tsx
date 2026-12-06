@@ -5,8 +5,10 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Input } from "@/components/ui/input";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
-import { CircleCheck, Download, KeyRound, LayoutGrid, RefreshCw, Search, TriangleAlert, Users, type LucideIcon } from "lucide-react";
+import { CircleCheck, Download, KeyRound, LayoutGrid, Pencil, RefreshCw, Search, TriangleAlert, UserPlus, Users, type LucideIcon } from "lucide-react";
 import { StatusBadge } from "@/components/StatusBadge";
+import { Switch } from "@/components/ui/switch";
+import { AccountFormDialog } from "@/components/AccountFormDialog";
 import { api, type AccountDto, type RunDto } from "@/lib/api";
 import { PageHeader } from "@/components/PageHeader";
 import { useIsAdmin } from "@/lib/me";
@@ -45,6 +47,8 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
   const [search, setSearch] = useState("");
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [refreshingAll, setRefreshingAll] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [accountDialog, setAccountDialog] = useState<{ open: boolean; account: AccountDto | null }>({ open: false, account: null });
   const [error, setError] = useState<string | null>(null);
 
   async function load() {
@@ -66,10 +70,13 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
 
   const summary = useMemo(() => {
     const list = accounts ?? [];
+    const enabled = list.filter((a) => a.enabled);
     return {
       total: list.length,
-      valid: list.filter((a) => a.status === "valid").length,
-      error: list.filter((a) => a.status === "error" || a.status === "expired").length,
+      enabled: enabled.length,
+      valid: enabled.filter((a) => a.status === "valid").length,
+      error: enabled.filter((a) => a.status === "error" || a.status === "expired").length,
+      disabled: list.length - enabled.length,
     };
   }, [accounts]);
 
@@ -109,13 +116,44 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
     }
   }
 
+  async function toggleAccount(a: AccountDto, enabled: boolean) {
+    setTogglingId(a.id);
+    try {
+      await api.updateAccount(a.id, { active: enabled });
+      toast.success(enabled ? "Account enabled" : "Account disabled", enabled ? `${a.label} will sign in on the next worker tick.` : `${a.label} is skipped by the worker and by backup.`);
+      await load();
+    } catch (e) {
+      toast.error("Could not update account", (e as Error).message);
+    } finally {
+      setTogglingId(null);
+    }
+  }
+
   function actionsFor(a: AccountDto) {
     return (
       <>
+        <Switch
+          checked={a.enabled}
+          disabled={togglingId === a.id}
+          onCheckedChange={(v) => void toggleAccount(a, v)}
+          aria-label={a.enabled ? `Disable ${a.label}` : `Enable ${a.label}`}
+          title={a.enabled ? "Enabled" : "Disabled"}
+        />
+        {a.source === "ui" && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setAccountDialog({ open: true, account: a })}
+            aria-label={`Edit ${a.label}`}
+            title="Edit account"
+          >
+            <Pencil className="size-3.5" />
+          </Button>
+        )}
         <Button
           size="sm"
           variant="outline"
-          disabled={refreshingId === a.id}
+          disabled={!a.enabled || refreshingId === a.id}
           onClick={() => void refreshOne(a.id)}
           aria-label={`Refresh ${a.label}`}
           title="Refresh"
@@ -125,7 +163,7 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
         <Button
           size="sm"
           variant="secondary"
-          disabled={a.status !== "valid" && a.status !== "expired"}
+          disabled={!a.enabled || (a.status !== "valid" && a.status !== "expired")}
           onClick={() => {
             window.open(api.cookiesUrl(a.id), "_blank");
             toast.success("Download started", `cookie.json for ${a.label}`);
@@ -160,18 +198,32 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
             value={summary.valid}
             icon={CircleCheck}
             tone="success"
-            share={summary.total ? summary.valid / summary.total : undefined}
+            share={summary.enabled ? summary.valid / summary.enabled : undefined}
           />
           <StatCard label="Needs attention" value={summary.error} icon={TriangleAlert} tone={summary.error ? "destructive" : undefined} />
         </div>
 
         <Card className="shadow-panel">
           <CardHeader>
-            <CardTitle>Accounts & cookies</CardTitle>
-            <CardDescription>
-              The worker signs in again automatically before a session expires. The first account (<strong>Primary</strong>)
-              keeps being retried even if other accounts fail to sign in.
-            </CardDescription>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <CardTitle>Accounts &amp; cookies</CardTitle>
+                <CardDescription>
+                  The worker signs in again automatically before a session expires. Each account can be enabled or disabled;
+                  disabled accounts stay in the list but are never crawled. The first account (<strong>Primary</strong>) keeps
+                  being retried even if other accounts fail to sign in.
+                  {summary.disabled > 0 && <> {summary.disabled} account(s) currently disabled.</>}
+                </CardDescription>
+              </div>
+              {isAdmin && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button variant="outline" onClick={() => setAccountDialog({ open: true, account: null })}>
+                    <UserPlus className="size-4" />
+                    <span className="hidden sm:inline">Add account</span>
+                  </Button>
+                </div>
+              )}
+            </div>
             <div className="relative mt-2 max-w-sm">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input className="pl-8" placeholder="Search accounts…" value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -185,8 +237,8 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
               </div>
             ) : accounts.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                No accounts yet. An admin has to add <code>ACCOUNT_1_EMAIL</code> / <code>ACCOUNT_1_PASSWORD</code> to{" "}
-                <code>.env</code> and restart the worker.
+                No accounts yet. Use <strong>Add account</strong> above, or add <code>ACCOUNT_1_EMAIL</code> /{" "}
+                <code>ACCOUNT_1_PASSWORD</code> to <code>.env</code> and restart the worker.
               </p>
             ) : filteredAccounts.length === 0 ? (
               <p className="text-sm text-muted-foreground">No accounts match your search.</p>
@@ -205,7 +257,7 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
                         </div>
                         <div className="truncate text-xs text-muted-foreground">{a.email}</div>
                       </div>
-                      <StatusBadge status={a.status} />
+                      {a.enabled ? <StatusBadge status={a.status} /> : <Badge variant="secondary">Disabled</Badge>}
                     </div>
                     {a.status === "error" && a.lastError && (
                       <p className="mt-2 line-clamp-2 text-xs text-destructive" title={a.lastError}>
@@ -253,8 +305,8 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
                         <div className="text-xs text-muted-foreground">{a.email}</div>
                       </TableCell>
                       <TableCell>
-                        <StatusBadge status={a.status} />
-                        {a.status === "error" && a.lastError && (
+                        {a.enabled ? <StatusBadge status={a.status} /> : <Badge variant="secondary">Disabled</Badge>}
+                        {a.enabled && a.status === "error" && a.lastError && (
                           <div className="mt-1 max-w-56 truncate text-xs text-destructive" title={a.lastError}>
                             {a.lastError}
                           </div>
@@ -329,6 +381,13 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
       </main>
 
       {error && <p className="px-6 pb-4 text-sm text-destructive">{error}</p>}
+
+      <AccountFormDialog
+        open={accountDialog.open}
+        onOpenChange={(open) => setAccountDialog((s) => ({ ...s, open }))}
+        account={accountDialog.account}
+        onSaved={load}
+      />
     </div>
   );
 }

@@ -57,7 +57,7 @@ export function AccountPage({ accountId, onBack }: { accountId: string; onBack: 
             <span className="truncate">{account?.label ?? accountId}</span>
             <span className="hidden items-center gap-2 md:flex">
               {account?.isPrimary && <Badge variant="secondary">Primary</Badge>}
-              {account && <StatusBadge status={account.status} />}
+              {account && (account.enabled ? <StatusBadge status={account.status} /> : <Badge variant="secondary">Disabled</Badge>)}
             </span>
           </>
         }
@@ -67,7 +67,7 @@ export function AccountPage({ accountId, onBack }: { accountId: string; onBack: 
           <>
             <Button
               variant="secondary"
-              disabled={!account || (account.status !== "valid" && account.status !== "expired")}
+              disabled={!account || !account.enabled || (account.status !== "valid" && account.status !== "expired")}
               onClick={() => {
                 if (!account) return;
                 window.open(api.cookiesUrl(account.id), "_blank");
@@ -79,7 +79,7 @@ export function AccountPage({ accountId, onBack }: { accountId: string; onBack: 
               <Download className="size-4" />
               <span className="hidden sm:inline">Export session</span>
             </Button>
-            <Button variant="outline" disabled={refreshing} onClick={() => void handleRefresh()} aria-label="Refresh" title="Refresh">
+            <Button variant="outline" disabled={refreshing || !account?.enabled} onClick={() => void handleRefresh()} aria-label="Refresh" title="Refresh">
               <RefreshCw className={`size-4 ${refreshing ? "animate-spin" : ""}`} />
               <span className="hidden sm:inline">{refreshing ? "Signing in…" : "Refresh"}</span>
             </Button>

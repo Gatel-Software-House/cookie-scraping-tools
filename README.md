@@ -179,6 +179,7 @@ Sign in with a username and password.
 | Dashboard, Apps, Tutorial | yes | yes |
 | Get, view, and download app cookies/credentials | yes | yes |
 | Refresh / Refresh All (sign in again to the source account) | yes | no |
+| Add/edit/enable/disable source accounts | yes | no |
 | Export the source account's session cookie | yes | no |
 | Logs (system activity, access history with IPs) | yes | no |
 | Users (add, reset password, delete) | yes | no |
@@ -233,15 +234,25 @@ password stop working entirely, not just the current session:
 
 ## Adding or changing source accounts
 
-Add `ACCOUNT_N_LABEL` / `ACCOUNT_N_EMAIL` / `ACCOUNT_N_PASSWORD` lines to `.env`,
-then:
+Accounts can be managed in two ways:
+
+- **From the dashboard (recommended, admin only).** On the **Dashboard**, use
+  **Add account** to create as many login accounts as needed. The password is
+  stored encrypted (AES-256-GCM) in SQLite, and the worker picks the account up
+  on its next tick — no `.env` edit or restart. Use the switch on each row to
+  **enable/disable** an account; disabled accounts stay in the list (with their
+  history) but are skipped by the worker and by backups. Accounts created this
+  way can be edited or deleted from the same row.
+- **From `.env`.** Add `ACCOUNT_N_LABEL` / `ACCOUNT_N_EMAIL` /
+  `ACCOUNT_N_PASSWORD` lines, then:
 
 ```bash
 pm2 restart cookie-vault-worker cookie-vault-web
 ```
 
-Accounts removed from `.env` are deactivated in the dashboard; their data is not
-deleted.
+.env accounts are marked **source: env** and their credentials are managed in
+`.env` (they can only be enabled/disabled in the dashboard). Accounts removed
+from `.env` are deactivated in the dashboard; their data is not deleted.
 
 Passwords may contain `#`, `!`, `$` and similar characters. Do not put a comment
 after a password on the same line.
@@ -299,7 +310,8 @@ HTTPS, then submit the sitemap in Google Search Console and Bing Webmaster Tools
 
 ## Security
 
-- All cookies in SQLite are encrypted (AES-256-GCM) with `SECRET_KEY`.
+- All cookies in SQLite are encrypted (AES-256-GCM) with `SECRET_KEY`; so are
+  the passwords of source accounts created from the dashboard.
 - After 5 failed sign-ins from one IP (one /64 for IPv6), further attempts from
   it are refused with `429` for the rest of a 15-minute window, even with the
   right password. The count is kept in memory, so `pm2 restart cookie-vault-web`

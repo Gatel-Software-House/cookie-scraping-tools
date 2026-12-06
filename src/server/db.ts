@@ -24,7 +24,15 @@ CREATE TABLE IF NOT EXISTS accounts (
   expires_at INTEGER,
   last_error TEXT,
   fail_count INTEGER NOT NULL DEFAULT 0,
-  next_attempt_at INTEGER NOT NULL DEFAULT 0
+  next_attempt_at INTEGER NOT NULL DEFAULT 0,
+  -- Akun bisa berasal dari .env ("env", dikelola lewat file) atau dibuat dari
+  -- dashboard ("ui", dikelola penuh di sini). Password akun "ui" disimpan
+  -- terenkripsi (AES-256-GCM, lihat crypto.ts) -- bukan plaintext.
+  password_enc TEXT,
+  source TEXT NOT NULL DEFAULT 'env',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER,
+  updated_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS snapshots (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -165,6 +173,15 @@ db.transaction(() => {
   if (!userCols.some((c) => c.name === "session_version")) db.exec("ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0");
   if (!userCols.some((c) => c.name === "session_ttl_sec")) db.exec("ALTER TABLE users ADD COLUMN session_ttl_sec INTEGER");
   if (!userCols.some((c) => c.name === "expires_at")) db.exec("ALTER TABLE users ADD COLUMN expires_at INTEGER");
+  // Akun dinamis dari dashboard (lihat accounts.ts). Baris lama otomatis
+  // dianggap berasal dari .env ("env").
+  const accountCols = db.pragma("table_info(accounts)") as { name: string }[];
+  if (!accountCols.some((c) => c.name === "password_enc")) db.exec("ALTER TABLE accounts ADD COLUMN password_enc TEXT");
+  if (!accountCols.some((c) => c.name === "source")) db.exec("ALTER TABLE accounts ADD COLUMN source TEXT NOT NULL DEFAULT 'env'");
+  if (!accountCols.some((c) => c.name === "sort_order")) db.exec("ALTER TABLE accounts ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0");
+  if (!accountCols.some((c) => c.name === "created_at")) db.exec("ALTER TABLE accounts ADD COLUMN created_at INTEGER");
+  if (!accountCols.some((c) => c.name === "updated_at")) db.exec("ALTER TABLE accounts ADD COLUMN updated_at INTEGER");
+  db.exec("UPDATE accounts SET sort_order=CAST(SUBSTR(id, 5) AS INTEGER) WHERE source='env' AND sort_order=0 AND id GLOB 'acc-[0-9]*'");
 }).immediate();
 
 export const now = () => Math.floor(Date.now() / 1000);

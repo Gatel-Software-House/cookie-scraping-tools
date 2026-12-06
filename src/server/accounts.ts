@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { config, type AccountConfig } from "./config.js";
 import { db, now } from "./db.js";
 import { decrypt, encrypt } from "./crypto.js";
@@ -16,44 +17,149 @@ export interface AccountRow {
   last_error: string | null;
   fail_count: number;
   next_attempt_at: number;
+  password_enc: string | null;
+  source: "env" | "ui";
+  sort_order: number;
+  created_at: number | null;
+  updated_at: number | null;
 }
+
+/** Batas akun sumber supaya dashboard tidak dipakai untuk membuat ratusan login sekaligus. */
+export const MAX_ACCOUNTS = 200;
+
+const ORDER_BY = "CASE source WHEN 'env' THEN 0 ELSE 1 END, sort_order, COALESCE(created_at, 0), id";
 
 /** Sinkronkan daftar akun dari .env ke tabel accounts (upsert, non-destructive). */
 export function syncAccountsFromEnv() {
   const seen = new Set<string>();
+  const t = now();
   const upsert = db.prepare(`
-    INSERT INTO accounts(id, label, email, active)
-    VALUES (@id, @label, @email, 1)
-    ON CONFLICT(id) DO UPDATE SET label=excluded.label, email=excluded.email, active=1
+    INSERT INTO accounts(id, label, email, active, source, sort_order, created_at, updated_at)
+    VALUES (@id, @label, @email, 1, 'env', @sort, @t, @t)
+    ON CONFLICT(id) DO UPDATE SET
+      label=excluded.label, email=excluded.email, source='env', sort_order=excluded.sort_order
   `);
   const tx = db.transaction((accs: AccountConfig[]) => {
     for (const a of accs) {
-      upsert.run(a);
+      // "active" sengaja TIDAK ditimpa saat upsert: admin bisa menonaktifkan
+      // akun .env dari dashboard, dan pilihannya harus bertahan setelah restart.
+      upsert.run({ id: a.id, label: a.label, email: a.email, sort: Number(a.id.slice(4)) || 0, t });
       seen.add(a.id);
     }
-    // akun yang sudah dihapus dari .env dinonaktifkan, bukan dihapus (snapshot historis tetap ada)
-    const rows = db.prepare("SELECT id FROM accounts").all() as { id: string }[];
-    for (const r of rows) {
+    // Akun yang sudah dihapus dari .env dinonaktifkan, bukan dihapus (snapshot
+    // historis tetap ada). Akun buatan dashboard ("ui") tidak pernah disentuh.
+    const envRows = db.prepare("SELECT id FROM accounts WHERE source='env'").all() as { id: string }[];
+    for (const r of envRows) {
       if (!seen.has(r.id)) db.prepare("UPDATE accounts SET active=0 WHERE id=?").run(r.id);
     }
   });
   tx(config.accounts);
 }
 
+/**
+ * Email/password untuk login otomatis. Akun buatan dashboard menyimpan password
+ * terenkripsi di DB; akun .env memakai nilai dari environment.
+ */
 export function credentialsFor(id: string): { email: string; password: string } | null {
+  const row = db.prepare("SELECT email, password_enc FROM accounts WHERE id=?").get(id) as
+    | { email: string; password_enc: string | null }
+    | undefined;
+  if (!row) return null;
+  if (row.password_enc) {
+    try {
+      return { email: row.email, password: decrypt(row.password_enc) };
+    } catch {
+      return null;
+    }
+  }
   const a = config.accounts.find((x) => x.id === id);
   return a ? { email: a.email, password: a.password } : null;
 }
 
-/** Diurutkan sesuai nomor ACCOUNT_N di .env (akun 1 = primary), bukan alfabetis. */
+/** Akun yang aktif (enabled), urut: akun .env dulu (1, 2, ...), lalu buatan dashboard. */
 export function listAccounts(): AccountRow[] {
-  return db
-    .prepare("SELECT * FROM accounts WHERE active=1 ORDER BY CAST(SUBSTR(id, 5) AS INTEGER)")
-    .all() as AccountRow[];
+  return db.prepare(`SELECT * FROM accounts WHERE active=1 ORDER BY ${ORDER_BY}`).all() as AccountRow[];
+}
+
+/** Semua akun, termasuk yang dinonaktifkan -- khusus halaman admin. */
+export function listAllAccounts(): AccountRow[] {
+  return db.prepare(`SELECT * FROM accounts ORDER BY ${ORDER_BY}`).all() as AccountRow[];
 }
 
 export function getAccount(id: string): AccountRow | undefined {
   return db.prepare("SELECT * FROM accounts WHERE id=?").get(id) as AccountRow | undefined;
+}
+
+export function accountByEmail(email: string): AccountRow | undefined {
+  return db.prepare("SELECT * FROM accounts WHERE lower(email)=lower(?)").get(email) as AccountRow | undefined;
+}
+
+export function countAccounts(): number {
+  return (db.prepare("SELECT COUNT(*) AS n FROM accounts").get() as { n: number }).n;
+}
+
+/** Buat akun login baru dari dashboard. Password langsung dienkripsi, tidak pernah plaintext di DB. */
+export function createAccount(input: { label: string; email: string; password: string; active?: boolean }): AccountRow {
+  const t = now();
+  const id = `acc-ui-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
+  const nextSort = ((db.prepare("SELECT MAX(sort_order) AS n FROM accounts").get() as { n: number | null }).n ?? 0) + 1;
+  db.prepare(
+    `INSERT INTO accounts(id, label, email, active, source, sort_order, password_enc, created_at, updated_at)
+     VALUES (?,?,?,?,'ui',?,?,?,?)`,
+  ).run(id, input.label, input.email, input.active === false ? 0 : 1, nextSort, encrypt(input.password), t, t);
+  return getAccount(id)!;
+}
+
+/** Ubah akun buatan dashboard. undefined = jangan diubah. */
+export function updateAccount(
+  id: string,
+  patch: { label?: string; email?: string; password?: string; active?: boolean },
+): AccountRow | undefined {
+  const row = getAccount(id);
+  if (!row) return undefined;
+  const fields: string[] = ["updated_at=@t"];
+  const vals: Record<string, unknown> = { id, t: now() };
+  if (patch.label !== undefined) {
+    fields.push("label=@label");
+    vals.label = patch.label;
+  }
+  if (patch.email !== undefined) {
+    fields.push("email=@email");
+    vals.email = patch.email;
+  }
+  if (patch.password !== undefined) {
+    fields.push("password_enc=@password_enc");
+    vals.password_enc = encrypt(patch.password);
+  }
+  if (patch.active !== undefined) {
+    fields.push("active=@active");
+    vals.active = patch.active ? 1 : 0;
+    // Saat akun diaktifkan lagi, jadwalkan login ulang secepat mungkin (jangan
+    // menunggu backoff lama dari percobaan gagal sebelumnya).
+    if (patch.active && !row.active) {
+      fields.push("status='unknown'", "next_attempt_at=0", "fail_count=0");
+    }
+  }
+  // Email/password berubah -> sesi lama bukan lagi bukti yang sah. Paksa worker
+  // memverifikasi/melogin ulang pada tick berikutnya.
+  if (patch.email !== undefined || patch.password !== undefined) {
+    fields.push("status='unknown'", "last_checked_at=NULL", "next_attempt_at=0", "fail_count=0");
+  }
+  db.prepare(`UPDATE accounts SET ${fields.join(", ")} WHERE id=@id`).run(vals);
+  return getAccount(id);
+}
+
+/** Hapus akun buatan dashboard. Akun .env tidak boleh dihapus dari sini (kelola lewat .env). */
+export function deleteAccount(id: string): boolean {
+  const row = getAccount(id);
+  if (!row || row.source !== "ui") return false;
+  return db.transaction(() => {
+    // Item cookie tidak punya FK ke accounts (lihat db.ts) -- bersihkan manual
+    // supaya data item akun yang dihapus tidak tertinggal.
+    db.prepare("DELETE FROM item_cookie_snapshots WHERE account_id=?").run(id);
+    db.prepare("DELETE FROM item_creds_snapshots WHERE account_id=?").run(id);
+    return db.prepare("DELETE FROM accounts WHERE id=?").run(id).changes > 0;
+  })();
 }
 
 export function markStatus(
@@ -96,6 +202,21 @@ export function latestCookies(accountId: string): EditorCookie[] | null {
     .get(accountId) as { cookies_enc: string } | undefined;
   if (!row) return null;
   return JSON.parse(decrypt(row.cookies_enc));
+}
+
+export interface SnapshotInfo {
+  cookies: EditorCookie[];
+  capturedAt: number;
+  cookieCount: number;
+}
+
+/** Snapshot cookie terbaru + waktu pengambilan (dipakai untuk bundel backup). */
+export function latestSnapshot(accountId: string): SnapshotInfo | null {
+  const row = db
+    .prepare("SELECT cookies_enc, captured_at, cookie_count FROM snapshots WHERE account_id=? ORDER BY id DESC LIMIT 1")
+    .get(accountId) as { cookies_enc: string; captured_at: number; cookie_count: number } | undefined;
+  if (!row) return null;
+  return { cookies: JSON.parse(decrypt(row.cookies_enc)), capturedAt: row.captured_at, cookieCount: row.cookie_count };
 }
 
 export interface PortalAppInput {

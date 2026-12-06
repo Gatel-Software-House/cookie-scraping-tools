@@ -9,6 +9,10 @@ export interface AccountDto {
   lastError: string | null;
   appCount: number;
   isPrimary: boolean;
+  /** false = dinonaktifkan admin; worker melewati akun ini. */
+  enabled: boolean;
+  /** "env" = dari .env, "ui" = dibuat dari dashboard. */
+  source: "env" | "ui";
 }
 
 export interface AppDto {
@@ -96,7 +100,8 @@ export interface AccessLogDto {
     | "cookie-download"
     | "session-download"
     | "creds-get"
-    | "creds-view";
+    | "creds-view"
+    | "account-change";
   ok: number;
   ip: string;
   user_agent: string | null;
@@ -151,6 +156,11 @@ export const api = {
   logout: () => req<{ ok: true }>("/api/logout", { method: "POST" }),
   accounts: () => req<AccountDto[]>("/api/accounts"),
   account: (accountId: string) => req<AccountDto>(`/api/accounts/${accountId}`),
+  createAccount: (data: { label?: string; email: string; password: string; active?: boolean }) =>
+    req<AccountDto>("/api/accounts", { method: "POST", body: JSON.stringify(data) }),
+  updateAccount: (accountId: string, patch: { label?: string; email?: string; password?: string; active?: boolean }) =>
+    req<AccountDto>(`/api/accounts/${accountId}`, { method: "PUT", body: JSON.stringify(patch) }),
+  deleteAccount: (accountId: string) => req<{ ok: true }>(`/api/accounts/${accountId}`, { method: "DELETE" }),
   apps: (accountId: string) => req<AppDto[]>(`/api/accounts/${accountId}/apps`),
   items: (accountId: string, appId: string) => req<ItemDto[]>(`/api/accounts/${accountId}/apps/${encodeURIComponent(appId)}/items`),
   fetchItemCookies: (accountId: string, itemId: string) =>

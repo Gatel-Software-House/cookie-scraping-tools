@@ -19,6 +19,7 @@ const EVENT_LABEL: Record<AccessLogDto["event"], string> = {
   "session-download": "Download session cookie",
   "creds-get": "Get credentials",
   "creds-view": "View credentials",
+  "account-change": "Account changed",
 };
 
 const formatTime = (ts: number) =>

@@ -121,7 +121,9 @@ export function assertServerConfig() {
 export function assertWorkerConfig() {
   const problems: string[] = [];
   if (config.secretKey.length < 16) problems.push("SECRET_KEY must be at least 16 characters");
-  if (!config.accounts.length) problems.push("No ACCOUNT_n_EMAIL / ACCOUNT_n_PASSWORD defined");
+  // Akun TIDAK wajib ada di .env lagi -- akun bisa ditambah dari dashboard dan
+  // disimpan di SQLite (lihat accounts.ts). Worker hanya memperingatkan kalau
+  // tabelnya masih kosong (lihat worker.ts).
   if (problems.length) {
     console.error("Invalid .env configuration:\n - " + problems.join("\n - "));
     process.exit(1);

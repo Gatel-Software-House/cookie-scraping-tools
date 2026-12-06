@@ -25,7 +25,14 @@ import {
 } from "./users.js";
 import { SESSION_TTL_MAX_SEC, SESSION_TTL_MIN_SEC, getSessionTtlSec, setSessionTtlSec } from "./settings.js";
 import {
+  MAX_ACCOUNTS,
+  accountByEmail,
+  countAccounts,
+  createAccount,
+  deleteAccount,
+  getAccount,
   listAccounts,
+  listAllAccounts,
   listPortalApps,
   listPortalItems,
   getPortalApp,
@@ -40,9 +47,11 @@ import {
   latestCookies,
   recentRuns,
   syncAccountsFromEnv,
+  updateAccount,
+  type AccountRow,
 } from "./accounts.js";
 import { fetchItemCookiesLive, fetchItemCredsLive, fetchListAccountsLive } from "./portal.js";
-import { refreshAccount } from "./refresh.js";
+import { refreshAccountLocked } from "./refresh.js";
 import { logRun } from "./db.js";
 import { KEEP_ACCESS_LOGS, listAccessLogs, logAccess } from "./access.js";
 import { BusyError, apiLimiter, passwordGate, refundAttempt, requestLimiter, takeAttempt } from "./ratelimit.js";
@@ -313,30 +322,11 @@ app.post("/api/logout", USER, async (req, reply) => {
   return { ok: true };
 });
 
-app.get("/api/accounts", USER, async () => {
-  const accounts = listAccounts();
-  return accounts.map((a, i) => ({
-    id: a.id,
-    label: a.label,
-    email: a.email,
-    status: a.status,
-    lastCheckedAt: a.last_checked_at,
-    lastRefreshedAt: a.last_refreshed_at,
-    expiresAt: a.expires_at,
-    lastError: a.last_error,
-    appCount: listPortalApps(a.id).length,
-    isPrimary: i === 0,
-  }));
-});
+// ---------- akun login otomatis (sumber cookie) ----------
 
-app.get<{ Params: { id: string } }>("/api/accounts/:id", USER, async (req, reply) => {
-  const accounts = listAccounts();
-  const idx = accounts.findIndex((a) => a.id === req.params.id);
-  if (idx === -1) {
-    reply.code(404);
-    return { error: "Account not found" };
-  }
-  const a = accounts[idx]!;
+const primaryAccountId = () => listAccounts()[0]?.id ?? null;
+
+function accountDto(a: AccountRow, primaryId: string | null) {
   return {
     id: a.id,
     label: a.label,
@@ -347,9 +337,177 @@ app.get<{ Params: { id: string } }>("/api/accounts/:id", USER, async (req, reply
     expiresAt: a.expires_at,
     lastError: a.last_error,
     appCount: listPortalApps(a.id).length,
-    isPrimary: idx === 0,
+    isPrimary: a.id === primaryId,
+    /** false = dinonaktifkan admin; worker melewatinya dan Refresh ditolak. */
+    enabled: !!a.active,
+    /** "env" = dari .env (password dikelola di sana), "ui" = dibuat dari dashboard. */
+    source: a.source,
   };
+}
+
+const hasControlChars = (s: string) => /[\u0000-\u001f\u007f]/.test(s);
+const validEmail = (s: string) => s.length >= 3 && s.length <= 200 && /^[^\s@]+@[^\s@]+$/.test(s) && !hasControlChars(s);
+const validLabel = (s: string) => s.length >= 1 && s.length <= 100 && !hasControlChars(s);
+const validPassword = (s: string) => s.length >= 1 && s.length <= 500 && !/[\u0000\r\n]/.test(s);
+
+app.get("/api/accounts", USER, async (req) => {
+  // Admin melihat akun yang dinonaktifkan juga (supaya bisa diaktifkan lagi);
+  // role user hanya melihat akun aktif.
+  const accounts = req.user!.role === "admin" ? listAllAccounts() : listAccounts();
+  const primaryId = primaryAccountId();
+  return accounts.map((a) => accountDto(a, primaryId));
 });
+
+app.get<{ Params: { id: string } }>("/api/accounts/:id", USER, async (req, reply) => {
+  const a = getAccount(req.params.id);
+  if (!a || (!a.active && req.user!.role !== "admin")) {
+    reply.code(404);
+    return { error: "Account not found" };
+  }
+  return accountDto(a, primaryAccountId());
+});
+
+/** Tambah akun login otomatis dari dashboard (tanpa edit .env / restart worker). */
+app.post<{ Body: { label?: unknown; email?: unknown; password?: unknown; active?: unknown } }>(
+  "/api/accounts",
+  async (req, reply) => {
+    if (countAccounts() >= MAX_ACCOUNTS) {
+      reply.code(409);
+      return { error: `Account limit reached (${MAX_ACCOUNTS}). Delete an unused account first.` };
+    }
+    const email = typeof req.body?.email === "string" ? req.body.email.trim() : "";
+    const labelRaw = typeof req.body?.label === "string" ? req.body.label.trim() : "";
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+    const label = labelRaw || email;
+    if (!validEmail(email)) {
+      reply.code(400);
+      return { error: "Enter a valid email address" };
+    }
+    if (!validLabel(label)) {
+      reply.code(400);
+      return { error: "Label must be 1-100 characters" };
+    }
+    if (!validPassword(password)) {
+      reply.code(400);
+      return { error: "Password must be 1-500 characters" };
+    }
+    if (accountByEmail(email)) {
+      reply.code(409);
+      return { error: "An account with this email already exists" };
+    }
+    if (req.body?.active !== undefined && typeof req.body.active !== "boolean") {
+      reply.code(400);
+      return { error: "active must be true or false" };
+    }
+    const row = createAccount({ label, email, password, active: req.body?.active !== false });
+    logAccess(req, "account-change", {
+      ok: true,
+      accountId: row.id,
+      message: `Added account ${row.label} (${row.source})`,
+    });
+    reply.code(201);
+    return accountDto(row, primaryAccountId());
+  },
+);
+
+/**
+ * Ubah akun: label/email/password (khusus akun buatan dashboard) dan
+ * enable/disable (semua akun). Akun .env hanya bisa di-enable/disable di sini;
+ * kredensialnya tetap dikelola di .env supaya tidak tertimpa saat restart.
+ */
+app.put<{ Params: { id: string }; Body: { label?: unknown; email?: unknown; password?: unknown; active?: unknown } }>(
+  "/api/accounts/:id",
+  async (req, reply) => {
+    const a = getAccount(req.params.id);
+    if (!a) {
+      reply.code(404);
+      return { error: "Account not found" };
+    }
+    const patch: { label?: string; email?: string; password?: string; active?: boolean } = {};
+    const touchesCreds = req.body?.label !== undefined || req.body?.email !== undefined || req.body?.password !== undefined;
+    if (touchesCreds && a.source === "env") {
+      reply.code(400);
+      return { error: "This account comes from .env. Edit its credentials there; only enable/disable is allowed here." };
+    }
+    if (req.body?.label !== undefined) {
+      const label = typeof req.body.label === "string" ? req.body.label.trim() : "";
+      if (!validLabel(label)) {
+        reply.code(400);
+        return { error: "Label must be 1-100 characters" };
+      }
+      patch.label = label;
+    }
+    if (req.body?.email !== undefined) {
+      const email = typeof req.body.email === "string" ? req.body.email.trim() : "";
+      if (!validEmail(email)) {
+        reply.code(400);
+        return { error: "Enter a valid email address" };
+      }
+      const other = accountByEmail(email);
+      if (other && other.id !== a.id) {
+        reply.code(409);
+        return { error: "An account with this email already exists" };
+      }
+      patch.email = email;
+    }
+    if (req.body?.password !== undefined) {
+      const password = typeof req.body.password === "string" ? req.body.password : "";
+      if (!validPassword(password)) {
+        reply.code(400);
+        return { error: "Password must be 1-500 characters" };
+      }
+      patch.password = password;
+    }
+    if (req.body?.active !== undefined) {
+      if (typeof req.body.active !== "boolean") {
+        reply.code(400);
+        return { error: "active must be true or false" };
+      }
+      patch.active = req.body.active;
+    }
+    if (patch.active === true && a.source === "env" && !config.accounts.some((x) => x.id === a.id)) {
+      reply.code(400);
+      return { error: "This account was removed from .env. Add its ACCOUNT_n_* lines back before enabling it." };
+    }
+    if (!Object.keys(patch).length) {
+      reply.code(400);
+      return { error: "Nothing to update" };
+    }
+    const row = updateAccount(a.id, patch)!;
+    const changes = [
+      patch.active !== undefined ? (patch.active ? "enabled" : "disabled") : null,
+      patch.label !== undefined ? "label" : null,
+      patch.email !== undefined ? "email" : null,
+      patch.password !== undefined ? "password" : null,
+    ].filter(Boolean);
+    logAccess(req, "account-change", {
+      ok: true,
+      accountId: a.id,
+      message: `Updated account ${row.label}: ${changes.join(", ")}`,
+    });
+    return accountDto(row, primaryAccountId());
+  },
+);
+
+/** Hapus akun buatan dashboard beserta snapshot/cookie itemnya. Akun .env tidak bisa dihapus di sini. */
+app.delete<{ Params: { id: string } }>("/api/accounts/:id", async (req, reply) => {
+  const a = getAccount(req.params.id);
+  if (!a) {
+    reply.code(404);
+    return { error: "Account not found" };
+  }
+  if (a.source === "env") {
+    reply.code(400);
+    return { error: "Accounts from .env cannot be deleted here. Disable it instead, or remove its ACCOUNT_n_* lines from .env." };
+  }
+  if (!deleteAccount(a.id)) {
+    reply.code(500);
+    return { error: "Could not delete account" };
+  }
+  logAccess(req, "account-change", { ok: true, message: `Deleted account ${a.label} (${a.email})` });
+  return { ok: true };
+});
+
 
 /** Katalog app (Netflix, Canva, dst). Disinkron otomatis oleh worker, murni metadata. */
 app.get<{ Params: { id: string } }>("/api/accounts/:id/apps", USER, async (req) => {
@@ -382,48 +540,29 @@ app.get<{ Params: { id: string; appId: string } }>("/api/accounts/:id/apps/:appI
   }));
 });
 
-const refreshing = new Set<string>();
-
 /** Trigger login ulang manual untuk 1 akun (tombol "Refresh" di dashboard). */
 app.post<{ Params: { id: string } }>("/api/accounts/:id/refresh", async (req, reply) => {
-  const { id } = req.params;
-  if (refreshing.has(id)) {
-    reply.code(409);
-    return { error: "This account is already being refreshed, please wait." };
+  const res = await refreshAccountLocked(req.params.id, "manual");
+  if (!res.ok) {
+    const conflict = res.error?.includes("already being refreshed") || res.error?.includes("disabled");
+    reply.code(conflict ? 409 : 502);
+    return { error: res.error };
   }
-  refreshing.add(id);
-  try {
-    const res = await refreshAccount(id, "manual");
-    if (!res.ok) {
-      reply.code(502);
-      return { error: res.error };
-    }
-    return { ok: true, cookieCount: res.cookieCount };
-  } finally {
-    refreshing.delete(id);
-  }
+  return { ok: true, cookieCount: res.cookieCount };
 });
 
 /**
  * Trigger login ulang untuk SEMUA akun aktif, satu per satu (bukan paralel,
  * supaya tidak membebani backend sekaligus). Akun pertama (primary) tetap
  * dicoba walau akun lain gagal -- kegagalan 1 akun tidak menghentikan yang lain.
+ * Untuk crawling massal dengan jeda anti-ban, gunakan Backup cookies (di bawah).
  */
 app.post("/api/accounts/refresh-all", async () => {
   const accounts = listAccounts();
   const results: { id: string; ok: boolean; error?: string; cookieCount?: number }[] = [];
   for (const a of accounts) {
-    if (refreshing.has(a.id)) {
-      results.push({ id: a.id, ok: false, error: "already refreshing" });
-      continue;
-    }
-    refreshing.add(a.id);
-    try {
-      const res = await refreshAccount(a.id, "manual");
-      results.push({ id: a.id, ...res });
-    } finally {
-      refreshing.delete(a.id);
-    }
+    const res = await refreshAccountLocked(a.id, "manual");
+    results.push({ id: a.id, ...res });
   }
   return { results };
 });
