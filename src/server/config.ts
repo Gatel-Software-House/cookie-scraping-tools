@@ -103,6 +103,14 @@ export const config = {
     maxFailBeforeBackoff: num(env.MAX_FAIL_BEFORE_BACKOFF, 3),
   },
 
+  backup: {
+    // Jeda antar akun saat backup/crawling massal cookie, supaya tidak terlihat
+    // seperti bot yang menembak login berturut-turut (bisa memicu ban).
+    delaySec: num(env.BACKUP_DELAY_SEC, 30),
+    minDelaySec: 5,
+    maxDelaySec: 900,
+  },
+
   get accounts(): AccountConfig[] {
     return loadAccounts();
   },

@@ -20,6 +20,7 @@ const EVENT_LABEL: Record<AccessLogDto["event"], string> = {
   "creds-get": "Get credentials",
   "creds-view": "View credentials",
   "account-change": "Account changed",
+  backup: "Cookie backup",
 };
 
 const formatTime = (ts: number) =>

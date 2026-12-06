@@ -5,10 +5,11 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Input } from "@/components/ui/input";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
-import { CircleCheck, Download, KeyRound, LayoutGrid, Pencil, RefreshCw, Search, TriangleAlert, UserPlus, Users, type LucideIcon } from "lucide-react";
+import { Archive, CircleCheck, Download, KeyRound, LayoutGrid, Pencil, RefreshCw, Search, TriangleAlert, UserPlus, Users, type LucideIcon } from "lucide-react";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Switch } from "@/components/ui/switch";
 import { AccountFormDialog } from "@/components/AccountFormDialog";
+import { BackupDialog } from "@/components/BackupDialog";
 import { api, type AccountDto, type RunDto } from "@/lib/api";
 import { PageHeader } from "@/components/PageHeader";
 import { useIsAdmin } from "@/lib/me";
@@ -49,6 +50,7 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [accountDialog, setAccountDialog] = useState<{ open: boolean; account: AccountDto | null }>({ open: false, account: null });
+  const [backupOpen, setBackupOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function load() {
@@ -221,6 +223,10 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
                     <UserPlus className="size-4" />
                     <span className="hidden sm:inline">Add account</span>
                   </Button>
+                  <Button variant="secondary" onClick={() => setBackupOpen(true)}>
+                    <Archive className="size-4" />
+                    <span className="hidden sm:inline">Backup cookies</span>
+                  </Button>
                 </div>
               )}
             </div>
@@ -388,6 +394,7 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
         account={accountDialog.account}
         onSaved={load}
       />
+      <BackupDialog open={backupOpen} onOpenChange={setBackupOpen} />
     </div>
   );
 }

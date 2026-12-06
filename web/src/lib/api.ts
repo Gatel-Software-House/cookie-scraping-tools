@@ -15,6 +15,37 @@ export interface AccountDto {
   source: "env" | "ui";
 }
 
+export interface BackupResultDto {
+  id: string;
+  label: string;
+  ok: boolean;
+  error?: string;
+  cookieCount?: number;
+}
+
+export interface BackupJobDto {
+  id: string;
+  status: "running" | "done" | "cancelled" | "failed";
+  delaySec: number;
+  total: number;
+  completed: number;
+  currentId: string | null;
+  currentLabel: string | null;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt: number | null;
+  nextRunAt: number | null;
+  results: BackupResultDto[];
+  error?: string;
+}
+
+export interface BackupStatusDto {
+  job: BackupJobDto | null;
+  defaultDelaySec: number;
+  minDelaySec: number;
+  maxDelaySec: number;
+}
+
 export interface AppDto {
   appId: string;
   name: string;
@@ -101,7 +132,8 @@ export interface AccessLogDto {
     | "session-download"
     | "creds-get"
     | "creds-view"
-    | "account-change";
+    | "account-change"
+    | "backup";
   ok: number;
   ip: string;
   user_agent: string | null;
@@ -161,6 +193,11 @@ export const api = {
   updateAccount: (accountId: string, patch: { label?: string; email?: string; password?: string; active?: boolean }) =>
     req<AccountDto>(`/api/accounts/${accountId}`, { method: "PUT", body: JSON.stringify(patch) }),
   deleteAccount: (accountId: string) => req<{ ok: true }>(`/api/accounts/${accountId}`, { method: "DELETE" }),
+  backupStatus: () => req<BackupStatusDto>("/api/backup/cookies/status"),
+  startBackup: (delaySec: number) =>
+    req<{ ok: true; job: BackupJobDto }>("/api/backup/cookies/start", { method: "POST", body: JSON.stringify({ delaySec }) }),
+  cancelBackup: () => req<{ ok: true }>("/api/backup/cookies/cancel", { method: "POST", body: "{}" }),
+  backupUrl: () => "/api/backup/cookies.json",
   apps: (accountId: string) => req<AppDto[]>(`/api/accounts/${accountId}/apps`),
   items: (accountId: string, appId: string) => req<ItemDto[]>(`/api/accounts/${accountId}/apps/${encodeURIComponent(appId)}/items`),
   fetchItemCookies: (accountId: string, itemId: string) =>

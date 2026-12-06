@@ -52,6 +52,7 @@ import {
 } from "./accounts.js";
 import { fetchItemCookiesLive, fetchItemCredsLive, fetchListAccountsLive } from "./portal.js";
 import { refreshAccountLocked } from "./refresh.js";
+import { buildBackupBundle, cancelBackup, defaultDelaySec, getBackupJob, startBackup } from "./backup.js";
 import { logRun } from "./db.js";
 import { KEEP_ACCESS_LOGS, listAccessLogs, logAccess } from "./access.js";
 import { BusyError, apiLimiter, passwordGate, refundAttempt, requestLimiter, takeAttempt } from "./ratelimit.js";
@@ -565,6 +566,67 @@ app.post("/api/accounts/refresh-all", async () => {
     results.push({ id: a.id, ...res });
   }
   return { results };
+});
+
+// ---------- backup cookie semua akun (admin) ----------
+//
+// Login ulang berurutan dengan jeda (default BACKUP_DELAY_SEC) lalu unduh satu
+// bundel JSON. Job berjalan di latar belakang supaya request HTTP tidak
+// menggantung selama proses crawling.
+
+app.post<{ Body: { delaySec?: unknown } }>("/api/backup/cookies/start", async (req, reply) => {
+  let delaySec = defaultDelaySec();
+  if (req.body?.delaySec !== undefined) {
+    const n = Number(req.body.delaySec);
+    if (!Number.isFinite(n)) {
+      reply.code(400);
+      return { error: "delaySec must be a number" };
+    }
+    delaySec = Math.floor(n);
+    if (delaySec < config.backup.minDelaySec || delaySec > config.backup.maxDelaySec) {
+      reply.code(400);
+      return { error: `Delay must be between ${config.backup.minDelaySec} and ${config.backup.maxDelaySec} seconds` };
+    }
+  }
+  const res = startBackup(delaySec);
+  if (!res.ok) {
+    reply.code(409);
+    return { error: res.error };
+  }
+  logAccess(req, "backup", {
+    ok: true,
+    message: `Backup started: ${res.job.total} account(s), ${delaySec}s delay`,
+  });
+  return { ok: true, job: res.job };
+});
+
+app.get("/api/backup/cookies/status", async () => {
+  const job = getBackupJob();
+  return { job, defaultDelaySec: defaultDelaySec(), minDelaySec: config.backup.minDelaySec, maxDelaySec: config.backup.maxDelaySec };
+});
+
+app.post("/api/backup/cookies/cancel", async (req, reply) => {
+  if (!cancelBackup()) {
+    reply.code(409);
+    return { error: "No backup is running" };
+  }
+  logAccess(req, "backup", { ok: true, message: "Backup cancelled by admin" });
+  return { ok: true };
+});
+
+/** Unduh bundel cookie terbaru semua akun aktif (siap disimpan sebagai backup). */
+app.get("/api/backup/cookies.json", async (req, reply) => {
+  const bundle = buildBackupBundle();
+  const cookieCount = bundle.accounts.reduce((n, a) => n + a.cookieCount, 0);
+  logAccess(req, "backup", {
+    ok: true,
+    cookieCount,
+    message: `Downloaded cookie backup (${bundle.accountCount} account(s))`,
+  });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  reply.header("Cache-Control", "no-store");
+  reply.header("Content-Disposition", `attachment; filename="cookie-backup-${stamp}.json"`);
+  return bundle;
 });
 
 /**

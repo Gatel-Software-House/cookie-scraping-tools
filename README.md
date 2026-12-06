@@ -179,7 +179,7 @@ Sign in with a username and password.
 | Dashboard, Apps, Tutorial | yes | yes |
 | Get, view, and download app cookies/credentials | yes | yes |
 | Refresh / Refresh All (sign in again to the source account) | yes | no |
-| Add/edit/enable/disable source accounts | yes | no |
+| Add/edit/enable/disable source accounts, Backup all cookies | yes | no |
 | Export the source account's session cookie | yes | no |
 | Logs (system activity, access history with IPs) | yes | no |
 | Users (add, reset password, delete) | yes | no |
@@ -256,6 +256,23 @@ from `.env` are deactivated in the dashboard; their data is not deleted.
 
 Passwords may contain `#`, `!`, `$` and similar characters. Do not put a comment
 after a password on the same line.
+
+## Backup all cookies
+
+The admin Dashboard has a **Backup cookies** button. It signs in to every
+**enabled** account one at a time — **never in parallel** — and waits a
+configurable delay between accounts (default `BACKUP_DELAY_SEC=30`, allowed
+5–900 seconds) so the login pattern stays natural and does not trigger a ban.
+Progress is shown live and can be cancelled after the account currently signing
+in finishes.
+
+When it is done, **Download bundle** saves one JSON file
+(`cookie-backup-<timestamp>.json`, format `cookie-vault-backup/v1`) containing
+the latest cookie snapshot of each account, with `id`, `label`, `email`,
+`capturedAt`, `cookieCount`, and the Cookie-Editor-format `cookies[]`.
+Accounts that have no snapshot yet (or whose snapshot cannot be decrypted) are
+left out. You can also download the current bundle at any time without running
+a new sign-in.
 
 ## Exporting cookies
 
