@@ -81,6 +81,21 @@ export function fetchListAccountsLive(accessToken: string, typeSlug: string) {
   return runPython<{ ok: true; accounts: ListAccountEntry[] }>("portal_client.py", { mode: "list-account", accessToken, type: typeSlug });
 }
 
+/**
+ * App bertipe "link" yang memakai halaman /manual-account/{service} (mis.
+ * Gemini AI, Vision+). Akun diambil lewat Server Action Next.js
+ * "getUserAccounts(service)" -- lihat catatan mode "manual-account" di
+ * portal_client.py. Sama seperti list-account: hanya atas aksi eksplisit
+ * pengguna, dan satu panggilan bisa mengembalikan beberapa akun.
+ */
+export function fetchManualAccountsLive(accessToken: string, serviceName: string) {
+  return runPython<{ ok: true; accounts: ListAccountEntry[] }>("portal_client.py", {
+    mode: "manual-account",
+    accessToken,
+    type: serviceName,
+  });
+}
+
 export type { ListAccountResult };
 
 export interface LoginResult {

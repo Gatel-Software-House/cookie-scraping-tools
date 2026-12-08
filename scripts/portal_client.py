@@ -39,10 +39,26 @@ Input : {"mode":"list-account","accessToken":str,"type":str}
 Output: {"ok":true,"accounts":[{"itemId":str,"itemName":str|null,"username":str|null,
                                  "password":str|null,"url":str|null,"isActive":bool}]}
       | {"ok":false,"error":str}
+
+Mode "manual-account" -- app bertipe "link" yang ternyata memakai halaman
+/manual-account/{service} (mis. Gemini AI, Vision+). Halaman ini BUKAN
+consumer-api: akunnya diambil lewat Server Action Next.js "getUserAccounts"
+yang dipanggil dengan nama service (mis. "Gemini AI"). Ditemukan dengan
+membongkar JS chunk halaman manual-account: hook useUserAccounts() memanggil
+getUserAccounts(service) -> {success, data:{data:{items:[{_id,username,
+password}], type:{name,url,logo,_id}}}}. Server Action yang sama dipakai
+tombol "Submit Request" (requestManualAccount) dan "logManualAccount".
+Input : {"mode":"manual-account","accessToken":str,"type":str}
+         (type = potongan path terakhir url app yang sudah di-decode, mis.
+         ".../manual-account/Gemini%20AI" -> type="Gemini AI")
+Output: {"ok":true,"accounts":[...format sama seperti list-account...]}
+      | {"ok":false,"error":str}
 """
 import sys
 import json
 import re
+from urllib.parse import quote
+
 from curl_cffi import requests
 
 BASE = "https://premiumportal.id"
@@ -115,6 +131,21 @@ def get_list_account(session, type_slug: str) -> dict:
     return parsed
 
 
+def get_manual_account(session, service_name: str) -> dict:
+    """GET /manual-account/{service} memanggil Server Action getUserAccounts(service)
+    -> {success, data:{data:{items:[...], type:{...}}}}. Lihat catatan mode
+    "manual-account" di docstring atas."""
+    path = "/manual-account/" + quote(service_name, safe="")
+    action_hash = find_action(session, path, "getUserAccounts")
+    if not action_hash:
+        return {"success": False, "errors": "getUserAccounts action not found (site markup changed?)"}
+    r = call_action(session, path, action_hash, [service_name])
+    parsed = extract_data_line(r.text)
+    if parsed is None:
+        return {"success": False, "errors": f"unexpected response (status {r.status_code})"}
+    return parsed
+
+
 def do_login(session, email, password) -> dict:
     login_hash = find_action(session, "/auth/login", "loginAction")
     if not login_hash:
@@ -163,6 +194,43 @@ def run_list_account(req: dict):
     print(json.dumps({"ok": True, "accounts": accounts}))
 
 
+def run_manual_account(req: dict):
+    access_token = req.get("accessToken")
+    service_name = req.get("type") or req.get("service")
+    if not access_token or not service_name:
+        print(json.dumps({"ok": False, "error": "accessToken and type are required"}))
+        return
+    session = requests.Session(impersonate=UA_IMPERSONATE)
+    session.cookies.set("accessToken", access_token, domain="premiumportal.id")
+    try:
+        res = get_manual_account(session, service_name)
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+        return
+    if not res.get("success"):
+        print(json.dumps({"ok": False, "error": res.get("errors") or "failed to load manual accounts"}))
+        return
+    payload = ((res.get("data") or {}).get("data")) or {}
+    rows = payload.get("items") or []
+    type_data = payload.get("type") or {}
+    service_label = type_data.get("name") or service_name
+    accounts = []
+    for i, row in enumerate(rows):
+        if not row.get("_id"):
+            continue
+        accounts.append(
+            {
+                "itemId": row.get("_id"),
+                "itemName": row.get("itemName") or f"{service_label} {i + 1}",
+                "username": row.get("username"),
+                "password": row.get("password"),
+                "url": row.get("url"),
+                "isActive": bool(row.get("isActive", True)),
+            }
+        )
+    print(json.dumps({"ok": True, "accounts": accounts}))
+
+
 def main():
     raw = sys.stdin.read()
     try:
@@ -173,6 +241,9 @@ def main():
 
     if req.get("mode") == "list-account":
         run_list_account(req)
+        return
+    if req.get("mode") == "manual-account":
+        run_manual_account(req)
         return
 
     email = req.get("email")

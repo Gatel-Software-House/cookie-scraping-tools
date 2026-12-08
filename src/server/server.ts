@@ -51,7 +51,7 @@ import {
   updateAccount,
   type AccountRow,
 } from "./accounts.js";
-import { fetchItemCookiesLive, fetchItemCredsLive, fetchListAccountsLive } from "./portal.js";
+import { fetchItemCookiesLive, fetchItemCredsLive, fetchListAccountsLive, fetchManualAccountsLive } from "./portal.js";
 import { refreshAccountLocked } from "./refresh.js";
 import { buildAppsBundle, cancelBackup, defaultDailyCap, defaultDelaySec, getBackupJob, getBackupPreview, startBackup } from "./backup.js";
 import { logRun } from "./db.js";
@@ -745,29 +745,54 @@ app.get<{ Params: { id: string; itemId: string } }>("/api/accounts/:id/items/:it
 });
 
 /**
- * App bertipe "list" (mis. Bloomberg, Consensus): beberapa item membagikan 1
- * kumpulan akun yang sama -- SELALU manual (tombol "Get accounts"/"Refresh"),
- * sama seperti cookie/kredensial lain. Satu panggilan bisa mengembalikan
- * beberapa akun sekaligus (satu per item aktif).
+ * App "link" yang halaman tujuannya /manual-account/{service} (mis. Gemini AI,
+ * Vision+) memakai Server Action getUserAccounts, bukan consumer-api. Deteksi
+ * dari URL app supaya app "link" lain (downloader, Google Drive, dll) tetap
+ * tidak dianggap punya akun.
+ */
+function manualAccountService(url: string | null): string | null {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    if (!/(^|\.)premiumportal\.id$/i.test(u.hostname)) return null;
+    const parts = u.pathname.split("/").filter(Boolean);
+    if (parts[0] === "manual-account" && parts.length > 1) {
+      return decodeURIComponent(parts.slice(1).join("/"));
+    }
+  } catch {
+    // URL tidak valid -> bukan manual-account
+  }
+  return null;
+}
+
+/**
+ * App bertipe "list" (mis. Bloomberg, Consensus) atau "link" manual-account
+ * (mis. Gemini AI, Vision+): beberapa item membagikan 1 kumpulan akun yang
+ * sama -- SELALU manual (tombol "Get accounts"/"Refresh"), sama seperti
+ * cookie/kredensial lain. Satu panggilan bisa mengembalikan beberapa akun
+ * sekaligus (satu per item aktif).
  */
 app.post<{ Params: { id: string; appId: string } }>("/api/accounts/:id/apps/:appId/list-accounts/fetch", USER, async (req, reply) => {
   const { id: accountId, appId } = req.params;
   const t0 = Date.now();
   const app_ = getPortalApp(accountId, appId);
   const appLabel = app_?.name ?? appId;
+  const manualService = manualAccountService(app_?.url ?? null);
   const logGet = (ok: boolean, message?: string) => logAccess(req, "creds-get", { ok, accountId, message });
-  if (!app_?.url) {
-    logGet(false, "App not found or has no list-account URL");
+  if (!app_?.url || (app_.target_type !== "list" && !manualService)) {
+    logGet(false, "App not found or is not an account-list app");
     reply.code(404);
-    return { error: "App not found. Refresh the app catalog first." };
+    return { error: "App not found or this app does not expose an account list." };
   }
-  let typeSlug: string;
-  try {
-    typeSlug = decodeURIComponent(new URL(app_.url).pathname.split("/").filter(Boolean).pop()!);
-  } catch {
-    logGet(false, "Could not read the app's list-account URL");
-    reply.code(500);
-    return { error: "Could not read this app's list-account URL." };
+  let typeSlug: string | null = manualService;
+  if (!typeSlug) {
+    try {
+      typeSlug = decodeURIComponent(new URL(app_.url).pathname.split("/").filter(Boolean).pop()!);
+    } catch {
+      logGet(false, "Could not read the app's list-account URL");
+      reply.code(500);
+      return { error: "Could not read this app's list-account URL." };
+    }
   }
   const portalCookies = latestCookies(accountId);
   const accessToken = portalCookies?.find((c) => c.name === "accessToken")?.value;
@@ -777,21 +802,35 @@ app.post<{ Params: { id: string; appId: string } }>("/api/accounts/:id/apps/:app
     reply.code(409);
     return { error: "No valid login session for this account yet. Wait for the worker to sign in." };
   }
-  const res = await fetchListAccountsLive(accessToken, typeSlug);
+  const res = manualService
+    ? await fetchManualAccountsLive(accessToken, manualService)
+    : await fetchListAccountsLive(accessToken, typeSlug);
   if (!res.ok) {
     logRun(accountId, "item-fetch", false, `${appLabel}: ${res.error}`, Date.now() - t0);
     logGet(false, res.error);
     reply.code(502);
     return { error: res.error };
   }
-  for (const a of res.accounts) {
+  // Manual-account mengembalikan ID akun, bukan ID item katalog. Cocokkan lewat
+  // itemName supaya baris katalog yang sudah ada dipakai ulang (tidak dobel)
+  // dan URL tujuan asli (mis. gemini.google.com) tidak hilang.
+  const catalogItems = manualService ? listPortalItems(accountId, appId) : [];
+  const accounts = res.accounts.map((a) => {
+    const match = manualService ? catalogItems.find((it) => it.item_name === a.itemName) : undefined;
+    return {
+      ...a,
+      itemId: match?.item_id ?? a.itemId,
+      url: a.url ?? match?.url ?? app_.url,
+    };
+  });
+  for (const a of accounts) {
     ensurePortalItem(accountId, appId, { itemId: a.itemId, itemName: a.itemName, url: a.url });
     saveItemCreds(accountId, a.itemId, { url: a.url, username: a.username, password: a.password });
     markItemCredsFetch(accountId, a.itemId, { error: null });
   }
-  logRun(accountId, "item-fetch", true, `${appLabel}: user fetched ${res.accounts.length} account(s)`, Date.now() - t0);
-  logGet(true, `${res.accounts.length} account(s) for ${appLabel}`);
-  return { ok: true, accounts: res.accounts };
+  logRun(accountId, "item-fetch", true, `${appLabel}: user fetched ${accounts.length} account(s)`, Date.now() - t0);
+  logGet(true, `${accounts.length} account(s) for ${appLabel}`);
+  return { ok: true, accounts };
 });
 
 /** Export format Cookie-Editor JSON untuk 1 item/app tujuan, siap import ke ekstensi. */
