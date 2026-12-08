@@ -30,15 +30,23 @@ const TARGET_LABEL: Record<string, string> = {
 const isManualAccountApp = (app: AppDto | null) =>
   !!app && app.targetType === "link" && !!app.url && /\/manual-account\//i.test(app.url);
 
-/** App yang akunnya diambil sekaligus lewat tombol "Get accounts" (list + manual-account). */
-const isAccountListApp = (app: AppDto | null) => !!app && (app.targetType === "list" || isManualAccountApp(app));
+/**
+ * App yang kredensialnya diambil PER ITEM lewat /items/creds/single/{itemId}
+ * (autofill + manual-account seperti Gemini AI/Vision+). Manual-account memang
+ * punya halaman "Get accounts" sendiri, tapi itu hanya mengembalikan beberapa
+ * akun yang sudah di-assign; endpoint per item mengembalikan SEMUA slot.
+ */
+const isPerItemCredsApp = (app: AppDto | null) =>
+  !!app && (app.targetType === "autofill" || isManualAccountApp(app));
+
+/** App yang akunnya diambil sekaligus lewat tombol "Get accounts". */
+const isAccountListApp = (app: AppDto | null) => !!app && app.targetType === "list";
 
 /** "autofill", "list", dan manual-account sama-sama menampilkan username/password. */
-const showsCreds = (app: AppDto | null) =>
-  !!app && (app.targetType === "autofill" || app.targetType === "list" || isManualAccountApp(app));
+const showsCreds = (app: AppDto | null) => isPerItemCredsApp(app) || isAccountListApp(app);
 
 const targetLabel = (app: AppDto) =>
-  isManualAccountApp(app) ? "Manual account (Get available)" : (TARGET_LABEL[app.targetType ?? ""] ?? app.targetType ?? "?");
+  isManualAccountApp(app) ? "Account credentials (Get available)" : (TARGET_LABEL[app.targetType ?? ""] ?? app.targetType ?? "?");
 
 /** Baris username/password untuk 1 item "autofill" -- disembunyikan sampai diklik. */
 function CredsRow({ creds }: { creds: CredsDto }) {
@@ -234,7 +242,9 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
           {selectedApp
             ? isAccountListApp(selectedApp)
               ? "Click \"Get accounts\" to fetch every account currently available for this app (manual, once per click)."
-              : "Click \"Get\" to fetch this item's cookies or credentials (manual, once per click -- some apps have a daily limit set by the provider)."
+              : isManualAccountApp(selectedApp)
+                ? "Click \"Get\" on any item to fetch that slot's username/password (manual, once per click -- every slot is fetched separately)."
+                : "Click \"Get\" to fetch this item's cookies or credentials (manual, once per click -- some apps have a daily limit set by the provider)."
             : "The catalog syncs automatically on sign-in/refresh. Search to narrow it down."}
         </CardDescription>
       </CardHeader>
@@ -314,10 +324,11 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
                 method; automatic cookie export is not supported for it yet.
               </p>
             )}
-            {isAccountListApp(selectedApp) && (
+            {(isAccountListApp(selectedApp) || isManualAccountApp(selectedApp)) && (
               <p className="rounded-lg bg-warning/60 px-3 py-2 text-xs text-warning-foreground">
                 The provider resets this login info weekly (and it may change at any other time too) -- if it stops
-                working, click <strong>Refresh accounts</strong> above.
+                working, click <strong>{isAccountListApp(selectedApp) ? "Refresh accounts" : "Refresh"}</strong>{" "}
+                {isAccountListApp(selectedApp) ? "above" : "on that item"}.
               </p>
             )}
             <ul className="flex max-h-[24rem] flex-col gap-1.5 overflow-y-auto">
@@ -380,7 +391,7 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
                           )}
                         </>
                       )}
-                      {selectedApp.targetType === "autofill" && (
+                      {isPerItemCredsApp(selectedApp) && (
                         <>
                           {item.hasCreds && !creds[item.itemId] && (
                             <Button size="sm" variant="outline" disabled={busyItem === item.itemId} onClick={() => void handleViewCreds(item.itemId)}>
