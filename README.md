@@ -117,8 +117,10 @@ for Netflix, that you may only pick 10 accounts in 24 hours), and fetching every
 item at once could get the account banned.
 
 Not every app uses `targetType: "cookies"`. There are also `"autofill"` and
-`"list"` (see below), and `"link"` — the latter is listed without an action
-for now (not yet reverse-engineered).
+`"list"` (see below), and `"link"` — most `"link"` apps are just direct links,
+but some (Gemini AI, Vision+) point to `premiumportal.id/manual-account/{service}`
+and expose accounts through a Next.js Server Action (see
+[Manual accounts](#manual-accounts-gemini-ai-vision)).
 
 In the dashboard: click the app count on an account row → pick an app → pick an
 item/slot → click **Get** → click the download icon to export `cookies.json`.
@@ -164,6 +166,27 @@ masked password (eye icon to reveal, copy buttons), the same way as
 sometimes at other times too) — if one stops working, click **Refresh
 accounts** again. Same storage, encryption, and manual-only rule as the other
 two: no automatic or bulk fetching.
+
+## Manual accounts (Gemini AI, Vision+)
+
+Some apps are listed with `targetType: "link"`, but their URL points to
+`premiumportal.id/manual-account/{service}` (for example Gemini AI and Vision+).
+These accounts are not served by the extension/consumer-api at all. They are
+read from the manual-account page's Next.js Server Actions, found by opening the
+page's JS chunks (`useUserAccounts`):
+
+- `getUserAccounts(service)` — returns the accounts currently assigned to the
+  signed-in portal user: `{data:{data:{items:[{_id,itemName,username,password}],
+  type:{name,url,logo,_id}}}}`.
+- `getManualAccountTnc(service)`, `requestManualAccount({type})`, and
+  `logManualAccount(...)` are the terms/request/log actions used by the same page.
+
+The dashboard treats these apps like a `"list"` app: pick the app → click
+**Get accounts** → every returned account appears with its username/password
+(masked, copy buttons, eye toggle). The returned account IDs are mapped back to
+the catalog item with the same `itemName`, so the original target URL (for
+example `gemini.google.com`) is kept and no duplicate rows are created. Always
+manual, never automatic or in bulk.
 
 ## Dashboard accounts and roles
 
