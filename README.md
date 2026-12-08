@@ -194,10 +194,29 @@ catalog slots (Gemini AI: 50), not only the 3 accounts shown on the portal's
 manual-account page. The original target URL (for example
 `gemini.google.com`) is kept. Always manual, never automatic or in bulk.
 
+A live scan of the catalog shows the same endpoint works for **every
+`"link"` app that has items**, not only manual-account pages:
+
+| App | Items |
+| --- | ---: |
+| Gemini AI | 50 |
+| Vision+ | 21 |
+| Envato-Elements | 2 |
+| IconScout | 2 |
+| Dracindo | 1 |
+| Magnific (Freepik) | 1 |
+| Vecteezy | 1 |
+| Komik Klasik | 1 |
+| Turnitins.ai | 1 |
+
+`"cookies"` and `"list"` apps answer `400` from that endpoint, so they keep
+their own flow (cookies / shared account list). `"link"` apps with 0 items
+(Creative-Fabrica, Pngtree, Slidesdocs, info ChatGPT) stay direct links.
+
 `getUserAccounts` is still available server-side
 (`POST /api/accounts/:id/apps/:appId/list-accounts/fetch`) for apps that only
 expose a shared list, but the dashboard uses the per-item endpoint for
-manual-account apps.
+link-credential apps.
 
 If an account cannot call `extensions/init/full` itself (for example the portal
 answers `NOT_PREMIUM`), the worker copies the catalog from the account with the
