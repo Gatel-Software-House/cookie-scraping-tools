@@ -119,7 +119,7 @@ item at once could get the account banned.
 Not every app uses `targetType: "cookies"`. There are also `"autofill"` and
 `"list"` (see below), and `"link"` — most `"link"` apps are just direct links,
 but some (Gemini AI, Vision+) point to `premiumportal.id/manual-account/{service}`
-and expose accounts through a Next.js Server Action (see
+and expose every catalog slot's credentials through the consumer-api (see
 [Manual accounts](#manual-accounts-gemini-ai-vision)).
 
 In the dashboard: click the app count on an account row → pick an app → pick an
@@ -171,22 +171,41 @@ two: no automatic or bulk fetching.
 
 Some apps are listed with `targetType: "link"`, but their URL points to
 `premiumportal.id/manual-account/{service}` (for example Gemini AI and Vision+).
-These accounts are not served by the extension/consumer-api at all. They are
-read from the manual-account page's Next.js Server Actions, found by opening the
-page's JS chunks (`useUserAccounts`):
+The manual-account page has its own Next.js Server Actions (`useUserAccounts`):
 
-- `getUserAccounts(service)` — returns the accounts currently assigned to the
-  signed-in portal user: `{data:{data:{items:[{_id,itemName,username,password}],
-  type:{name,url,logo,_id}}}}`.
+- `getUserAccounts(service)` — returns only the accounts currently assigned to
+  the signed-in portal user: `{data:{data:{items:[{_id,itemName,username,password}],
+  type:{name,url,logo,_id}}}}`. That is usually just a few accounts.
 - `getManualAccountTnc(service)`, `requestManualAccount({type})`, and
   `logManualAccount(...)` are the terms/request/log actions used by the same page.
 
-The dashboard treats these apps like a `"list"` app: pick the app → click
-**Get accounts** → every returned account appears with its username/password
-(masked, copy buttons, eye toggle). The returned account IDs are mapped back to
-the catalog item with the same `itemName`, so the original target URL (for
-example `gemini.google.com`) is kept and no duplicate rows are created. Always
-manual, never automatic or in bulk.
+The **catalog items** of these apps expose every slot through the normal
+consumer-api credentials endpoint instead:
+
+```text
+GET /items/creds/single/{itemId}
+-> { data: { url, username, password } }
+```
+
+So the dashboard fetches them **per item**, exactly like an `"autofill"` app:
+pick the app → click **Get** (or **Refresh**) on a slot → that slot's
+username/password appears (masked, copy buttons, eye toggle). This returns all
+catalog slots (Gemini AI: 50), not only the 3 accounts shown on the portal's
+manual-account page. The original target URL (for example
+`gemini.google.com`) is kept. Always manual, never automatic or in bulk.
+
+`getUserAccounts` is still available server-side
+(`POST /api/accounts/:id/apps/:appId/list-accounts/fetch`) for apps that only
+expose a shared list, but the dashboard uses the per-item endpoint for
+manual-account apps.
+
+If an account cannot call `extensions/init/full` itself (for example the portal
+answers `NOT_PREMIUM`), the worker copies the catalog from the account with the
+most items, because portal item IDs are global and the per-item credentials
+endpoint still works with that account's token. That way every dashboard
+account can open the same slots. Tokens are also refreshed automatically when
+they expire, so **Get** does not fail just because the worker has not run for a
+while.
 
 ## Dashboard accounts and roles
 
