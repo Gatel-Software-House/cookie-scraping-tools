@@ -1,6 +1,52 @@
 import { now, logRun } from "./db.js";
-import { getAccount, markStatus, saveSnapshot, syncPortalApps, credentialsFor } from "./accounts.js";
+import {
+  getAccount,
+  markStatus,
+  saveSnapshot,
+  syncPortalApps,
+  credentialsFor,
+  listAllAccounts,
+  listPortalApps,
+  listPortalItems,
+  type PortalAppInput,
+} from "./accounts.js";
 import { loginAndCapture, listPortalAppsLive } from "./portal.js";
+
+/**
+ * Katalog app/item milik 1 akun, dibentuk ulang dari DB supaya bisa disalin ke
+ * akun lain. Item ID portal bersifat global, jadi katalog yang sudah tersinkron
+ * tetap bisa dipakai walau akun lain tidak bisa memanggil init/full sendiri
+ * (mis. paketnya tidak aktif / NOT_PREMIUM).
+ */
+function catalogSnapshot(accountId: string): PortalAppInput[] {
+  return listPortalApps(accountId).map((a) => ({
+    appId: a.app_id,
+    name: a.name,
+    category: a.category,
+    targetType: a.target_type,
+    logo: a.logo,
+    url: a.url,
+    note: a.note,
+    isDesktopOnly: !!a.is_desktop_only,
+    items: listPortalItems(accountId, a.app_id).map((i) => ({ itemId: i.item_id, itemName: i.item_name, url: i.url })),
+  }));
+}
+
+/** Katalog terlengkap dari akun lain (kalau ada), untuk fallback saat sync gagal. */
+function bestCatalogSource(excludeAccountId: string): PortalAppInput[] | null {
+  let best: PortalAppInput[] | null = null;
+  let bestItems = 0;
+  for (const acc of listAllAccounts()) {
+    if (acc.id === excludeAccountId) continue;
+    const apps = catalogSnapshot(acc.id);
+    const items = apps.reduce((n, a) => n + a.items.length, 0);
+    if (items > bestItems) {
+      best = apps;
+      bestItems = items;
+    }
+  }
+  return best;
+}
 
 /**
  * Login ulang 1 akun + simpan snapshot cookie + sinkron katalog app.
@@ -53,6 +99,16 @@ export async function refreshAccount(
       logRun(accountId, "apps-sync", true, `${appsRes.apps.length} apps, ${totalItems} items`, Date.now() - t1);
     } else {
       logRun(accountId, "apps-sync", false, appsRes.error, Date.now() - t1);
+      // Paket tidak aktif / init gagal bukan berarti katalog harus kosong: item
+      // ID portal global, dan endpoint kredensial per item tetap bisa dipakai.
+      // Salin katalog terlengkap dari akun lain supaya slot yang sama tetap
+      // muncul di dashboard akun ini.
+      const fallback = bestCatalogSource(accountId);
+      if (fallback && fallback.length) {
+        syncPortalApps(accountId, fallback);
+        const totalItems = fallback.reduce((n, a) => n + a.items.length, 0);
+        logRun(accountId, "apps-sync", true, `catalog copied from another account (${fallback.length} apps, ${totalItems} items)`, Date.now() - t1);
+      }
     }
   }
 
