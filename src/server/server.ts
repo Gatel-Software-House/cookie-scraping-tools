@@ -651,6 +651,51 @@ app.get("/api/backup/apps.json", async (req, reply) => {
 });
 
 /**
+ * Token Bearer untuk consumer-api. Snapshot cookie bisa saja sudah kedaluwarsa
+ * (mis. worker sedang berhenti), jadi kalau token tidak ada atau JWT-nya sudah
+ * lewat masa berlaku, login ulang dulu supaya tombol "Get" tetap bekerja.
+ */
+async function portalAccessToken(accountId: string): Promise<string | null> {
+  const read = () => latestCookies(accountId)?.find((c) => c.name === "accessToken")?.value ?? null;
+  const usable = (token: string | null) => {
+    if (!token) return false;
+    try {
+      const payload = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8"));
+      // Sisakan 1 menit supaya request tidak keburu kedaluwarsa di tengah jalan.
+      return typeof payload.exp === "number" ? payload.exp * 1000 > Date.now() + 60_000 : true;
+    } catch {
+      return true; // bentuk token tidak dikenal -> biarkan API yang memutuskan
+    }
+  };
+  const current = read();
+  if (usable(current)) return current;
+  const refreshed = await refreshAccountLocked(accountId, "manual");
+  if (!refreshed.ok) return null;
+  return read();
+}
+
+/**
+ * Beberapa endpoint portal membalas 401/403 kalau token sesi sudah tidak
+ * berlaku lagi (mis. akun yang sama login di tempat lain sehingga token lama
+ * di-invalidate). Coba sekali lagi dengan token hasil login ulang.
+ */
+async function retryOnAuthError<T extends { ok: boolean; error?: string }>(
+  accountId: string,
+  token: string,
+  run: (token: string) => Promise<T>,
+): Promise<T> {
+  let res = await run(token);
+  if (!res.ok && /status (401|403)\b/.test(res.error ?? "")) {
+    const refreshed = await refreshAccountLocked(accountId, "manual");
+    if (refreshed.ok) {
+      const next = latestCookies(accountId)?.find((c) => c.name === "accessToken")?.value;
+      if (next && next !== token) res = await run(next);
+    }
+  }
+  return res;
+}
+
+/**
  * Ambil cookie untuk 1 item. Dipicu tombol "Get" manual di dashboard ATAU job
  * "Backup app cookies" (yang berjalan berurutan dengan jeda + batas harian per
  * app). Beberapa app (mis. Netflix) punya limit harian di sisi portal; endpoint
@@ -668,15 +713,14 @@ app.post<{ Params: { id: string; itemId: string } }>("/api/accounts/:id/items/:i
     reply.code(404);
     return { error: "Item not found. Refresh the app catalog first." };
   }
-  const portalCookies = latestCookies(accountId);
-  const accessToken = portalCookies?.find((c) => c.name === "accessToken")?.value;
+  const accessToken = await portalAccessToken(accountId);
   if (!accessToken) {
     logRun(accountId, "item-fetch", false, `${itemLabel}: no valid login session yet`, Date.now() - t0);
     logGet(false, "No valid login session yet");
     reply.code(409);
     return { error: "No valid login session for this account yet. Wait for the worker to sign in." };
   }
-  const res = await fetchItemCookiesLive(accessToken, itemId);
+  const res = await retryOnAuthError(accountId, accessToken, (t) => fetchItemCookiesLive(t, itemId));
   // Percobaan manual ikut dihitung ke batas harian per app, sama seperti backup.
   recordItemFetch(accountId, item.app_id, itemId, res.ok);
   if (!res.ok) {
@@ -710,15 +754,14 @@ app.post<{ Params: { id: string; itemId: string } }>("/api/accounts/:id/items/:i
     reply.code(404);
     return { error: "Item not found. Refresh the app catalog first." };
   }
-  const portalCookies = latestCookies(accountId);
-  const accessToken = portalCookies?.find((c) => c.name === "accessToken")?.value;
+  const accessToken = await portalAccessToken(accountId);
   if (!accessToken) {
     logRun(accountId, "item-fetch", false, `${itemLabel}: no valid login session yet`, Date.now() - t0);
     logGet(false, "No valid login session yet");
     reply.code(409);
     return { error: "No valid login session for this account yet. Wait for the worker to sign in." };
   }
-  const res = await fetchItemCredsLive(accessToken, itemId);
+  const res = await retryOnAuthError(accountId, accessToken, (t) => fetchItemCredsLive(t, itemId));
   if (!res.ok) {
     markItemCredsFetch(accountId, itemId, { error: res.error });
     logRun(accountId, "item-fetch", false, `${itemLabel}: ${res.error}`, Date.now() - t0);
@@ -794,17 +837,16 @@ app.post<{ Params: { id: string; appId: string } }>("/api/accounts/:id/apps/:app
       return { error: "Could not read this app's list-account URL." };
     }
   }
-  const portalCookies = latestCookies(accountId);
-  const accessToken = portalCookies?.find((c) => c.name === "accessToken")?.value;
+  const accessToken = await portalAccessToken(accountId);
   if (!accessToken) {
     logRun(accountId, "item-fetch", false, `${appLabel}: no valid login session yet`, Date.now() - t0);
     logGet(false, "No valid login session yet");
     reply.code(409);
     return { error: "No valid login session for this account yet. Wait for the worker to sign in." };
   }
-  const res = manualService
-    ? await fetchManualAccountsLive(accessToken, manualService)
-    : await fetchListAccountsLive(accessToken, typeSlug);
+  const res = await retryOnAuthError(accountId, accessToken, (t) =>
+    manualService ? fetchManualAccountsLive(t, manualService) : fetchListAccountsLive(t, typeSlug),
+  );
   if (!res.ok) {
     logRun(accountId, "item-fetch", false, `${appLabel}: ${res.error}`, Date.now() - t0);
     logGet(false, res.error);
