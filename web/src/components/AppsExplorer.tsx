@@ -26,8 +26,19 @@ const TARGET_LABEL: Record<string, string> = {
   link: "Direct link",
 };
 
-/** "autofill" dan "list" sama-sama menampilkan username/password per item, beda di mana fetch-nya dipicu. */
-const isCredsType = (targetType: string | null) => targetType === "autofill" || targetType === "list";
+/** App "link" yang URL-nya halaman /manual-account/{service} (mis. Gemini AI, Vision+). */
+const isManualAccountApp = (app: AppDto | null) =>
+  !!app && app.targetType === "link" && !!app.url && /\/manual-account\//i.test(app.url);
+
+/** App yang akunnya diambil sekaligus lewat tombol "Get accounts" (list + manual-account). */
+const isAccountListApp = (app: AppDto | null) => !!app && (app.targetType === "list" || isManualAccountApp(app));
+
+/** "autofill", "list", dan manual-account sama-sama menampilkan username/password. */
+const showsCreds = (app: AppDto | null) =>
+  !!app && (app.targetType === "autofill" || app.targetType === "list" || isManualAccountApp(app));
+
+const targetLabel = (app: AppDto) =>
+  isManualAccountApp(app) ? "Manual account (Get available)" : (TARGET_LABEL[app.targetType ?? ""] ?? app.targetType ?? "?");
 
 /** Baris username/password untuk 1 item "autofill" -- disembunyikan sampai diklik. */
 function CredsRow({ creds }: { creds: CredsDto }) {
@@ -212,7 +223,7 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
               <ExternalLink className="size-3.5" />
             </a>
           )}
-          {selectedApp?.targetType === "list" && (
+          {isAccountListApp(selectedApp) && (
             <Button size="sm" variant="secondary" className="ml-auto" disabled={busyApp} onClick={() => void handleGetListAccounts()}>
               <RefreshCw className={`size-3.5 ${busyApp ? "animate-spin" : ""}`} />
               {hasFetchedList ? "Refresh accounts" : "Get accounts"}
@@ -221,7 +232,7 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
         </CardTitle>
         <CardDescription>
           {selectedApp
-            ? selectedApp.targetType === "list"
+            ? isAccountListApp(selectedApp)
               ? "Click \"Get accounts\" to fetch every account currently available for this app (manual, once per click)."
               : "Click \"Get\" to fetch this item's cookies or credentials (manual, once per click -- some apps have a daily limit set by the provider)."
             : "The catalog syncs automatically on sign-in/refresh. Search to narrow it down."}
@@ -271,17 +282,17 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
                     </div>
                     {/* Layar sempit: badge di bawah nama supaya nama app tidak terpotong. */}
                     <Badge
-                      variant={app.targetType === "cookies" || isCredsType(app.targetType) ? "success" : "secondary"}
+                      variant={app.targetType === "cookies" || showsCreds(app) ? "success" : "secondary"}
                       className="mt-1.5 max-w-full whitespace-normal text-left sm:hidden"
                     >
-                      {TARGET_LABEL[app.targetType ?? ""] ?? app.targetType ?? "?"}
+                      {targetLabel(app)}
                     </Badge>
                   </div>
                   <Badge
-                    variant={app.targetType === "cookies" || isCredsType(app.targetType) ? "success" : "secondary"}
+                    variant={app.targetType === "cookies" || showsCreds(app) ? "success" : "secondary"}
                     className="hidden shrink-0 sm:inline-flex"
                   >
-                    {TARGET_LABEL[app.targetType ?? ""] ?? app.targetType ?? "?"}
+                    {targetLabel(app)}
                   </Badge>
                 </button>
               </li>
@@ -297,13 +308,13 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
                 dangerouslySetInnerHTML={{ __html: selectedApp.note }}
               />
             )}
-            {selectedApp.targetType !== "cookies" && !isCredsType(selectedApp.targetType) && (
+            {selectedApp.targetType !== "cookies" && !showsCreds(selectedApp) && (
               <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground">
-                This app uses the <strong>{TARGET_LABEL[selectedApp.targetType ?? ""] ?? selectedApp.targetType}</strong>,
+                This app uses the <strong>{targetLabel(selectedApp)}</strong>,
                 method; automatic cookie export is not supported for it yet.
               </p>
             )}
-            {selectedApp.targetType === "list" && (
+            {isAccountListApp(selectedApp) && (
               <p className="rounded-lg bg-warning/60 px-3 py-2 text-xs text-warning-foreground">
                 The provider resets this login info weekly (and it may change at any other time too) -- if it stops
                 working, click <strong>Refresh accounts</strong> above.
@@ -325,15 +336,15 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
                     <div className="min-w-0">
                       <div className="truncate text-sm font-medium">{item.itemName ?? item.itemId}</div>
                       <div className="text-xs text-muted-foreground">
-                        {isCredsType(selectedApp.targetType)
+                        {showsCreds(selectedApp)
                           ? item.lastCredsFetchedAt != null
                             ? `fetched ${timeAgo(item.lastCredsFetchedAt)}`
                             : "never fetched"
                           : item.lastCookieCount != null
                             ? `${plural(item.lastCookieCount, "cookie")} · ${timeAgo(item.lastFetchedAt)}`
                             : "never fetched"}
-                        {(isCredsType(selectedApp.targetType) ? item.lastCredsError : item.lastError) && (
-                          <span className="text-destructive"> · {isCredsType(selectedApp.targetType) ? item.lastCredsError : item.lastError}</span>
+                        {(showsCreds(selectedApp) ? item.lastCredsError : item.lastError) && (
+                          <span className="text-destructive"> · {showsCreds(selectedApp) ? item.lastCredsError : item.lastError}</span>
                         )}
                       </div>
                     </div>
@@ -383,7 +394,7 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
                           </Button>
                         </>
                       )}
-                      {selectedApp.targetType === "list" && item.hasCreds && !creds[item.itemId] && (
+                      {isAccountListApp(selectedApp) && item.hasCreds && !creds[item.itemId] && (
                         <Button size="sm" variant="outline" disabled={busyItem === item.itemId} onClick={() => void handleViewCreds(item.itemId)}>
                           <Eye className="size-3.5" />
                           View
@@ -391,7 +402,7 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
                       )}
                     </div>
                   </div>
-                  {isCredsType(selectedApp.targetType) && creds[item.itemId] && <CredsRow creds={creds[item.itemId]!} />}
+                  {showsCreds(selectedApp) && creds[item.itemId] && <CredsRow creds={creds[item.itemId]!} />}
                 </li>
               ))}
             </ul>
