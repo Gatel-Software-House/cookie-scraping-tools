@@ -31,22 +31,28 @@ const isManualAccountApp = (app: AppDto | null) =>
   !!app && app.targetType === "link" && !!app.url && /\/manual-account\//i.test(app.url);
 
 /**
- * App yang kredensialnya diambil PER ITEM lewat /items/creds/single/{itemId}
- * (autofill + manual-account seperti Gemini AI/Vision+). Manual-account memang
- * punya halaman "Get accounts" sendiri, tapi itu hanya mengembalikan beberapa
- * akun yang sudah di-assign; endpoint per item mengembalikan SEMUA slot.
+ * App "link" yang punya item katalog ternyata juga menyimpan kredensial per
+ * item lewat /items/creds/single/{itemId} (Gemini AI, Vision+, Dracindo,
+ * Envato-Elements, IconScout, Magnific, Vecteezy, Komik Klasik, Turnitins.ai).
+ * Bedanya dengan manual-account: halaman manual-account cuma mengembalikan
+ * beberapa akun yang di-assign, endpoint per item mengembalikan SEMUA slot.
  */
+const isLinkCredsApp = (app: AppDto | null) => !!app && app.targetType === "link" && app.itemCount > 0;
+
+/** App yang kredensialnya diambil PER ITEM lewat /items/creds/single/{itemId}. */
 const isPerItemCredsApp = (app: AppDto | null) =>
-  !!app && (app.targetType === "autofill" || isManualAccountApp(app));
+  !!app && (app.targetType === "autofill" || isLinkCredsApp(app));
 
 /** App yang akunnya diambil sekaligus lewat tombol "Get accounts". */
 const isAccountListApp = (app: AppDto | null) => !!app && app.targetType === "list";
 
-/** "autofill", "list", dan manual-account sama-sama menampilkan username/password. */
+/** "autofill", "list", dan link-credential sama-sama menampilkan username/password. */
 const showsCreds = (app: AppDto | null) => isPerItemCredsApp(app) || isAccountListApp(app);
 
 const targetLabel = (app: AppDto) =>
-  isManualAccountApp(app) ? "Account credentials (Get available)" : (TARGET_LABEL[app.targetType ?? ""] ?? app.targetType ?? "?");
+  isPerItemCredsApp(app) && app.targetType === "link"
+    ? "Account credentials (Get available)"
+    : (TARGET_LABEL[app.targetType ?? ""] ?? app.targetType ?? "?");
 
 /** Baris username/password untuk 1 item "autofill" -- disembunyikan sampai diklik. */
 function CredsRow({ creds }: { creds: CredsDto }) {
