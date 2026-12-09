@@ -162,6 +162,35 @@ export interface TurnitinCdnHistoryDto {
   items: TurnitinCdnItemDto[];
   localUploads: AccessLogDto[];
 }
+
+export interface CdnStorageFileDto {
+  id: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  url: string | null;
+  downloadUrl: string | null;
+  service: string;
+  createdAt: string | null;
+}
+
+export interface CdnUploadItemDto {
+  id: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  url: string | null;
+  status: string | null;
+  createdAt: string | null;
+}
+
+export interface CdnListDto {
+  ok: true;
+  usage: { currentBytes: number; limitBytes: number };
+  storageFiles: CdnStorageFileDto[];
+  uploads: CdnUploadItemDto[];
+}
+
 export interface RunDto {
   id: number;
   account_id: string;
@@ -213,7 +242,9 @@ export interface AccessLogDto {
     | "creds-view"
     | "account-change"
     | "backup"
-    | "turnitin-check";
+    | "turnitin-check"
+    | "cdn-upload"
+    | "cdn-delete";
   ok: number;
   ip: string;
   user_agent: string | null;
@@ -334,6 +365,26 @@ export const api = {
       `/api/accounts/${accountId}/turnitin/progress/${encodeURIComponent(checkId)}${engine ? `?engine=${engine}` : ""}`,
     ),
   turnitinCdnHistory: () => req<TurnitinCdnHistoryDto>("/api/turnitin/cdn-history"),
+  cdnFiles: (accountId: string) => req<CdnListDto>(`/api/accounts/${accountId}/cdn/files`),
+  cdnUpload: async (accountId: string, file: File): Promise<{ ok: true; key: string; upload: CdnUploadItemDto }> => {
+    const qs = new URLSearchParams({ fileName: file.name });
+    const res = await fetch(`/api/accounts/${accountId}/cdn/upload?${qs}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+      credentials: "include",
+    });
+    if (!res.ok) {
+      if (res.status === 401) window.dispatchEvent(new Event("unauthorized"));
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error ?? `HTTP ${res.status}`);
+    }
+    return res.json();
+  },
+  cdnDelete: (accountId: string, fileId: string, source: "storage" | "upload") =>
+    req<{ ok: true }>(`/api/accounts/${accountId}/cdn/files/${encodeURIComponent(fileId)}?source=${source}`, {
+      method: "DELETE",
+    }),
   refreshAccount: (accountId: string) =>
     req<{ ok: true; cookieCount: number }>(`/api/accounts/${accountId}/refresh`, { method: "POST", body: "{}" }),
   refreshAll: () => req<{ results: { id: string; ok: boolean; error?: string; cookieCount?: number }[] }>("/api/accounts/refresh-all", { method: "POST", body: "{}" }),

@@ -3,6 +3,7 @@ import { Login } from "@/pages/Login";
 import { Dashboard } from "@/pages/Dashboard";
 import { AccountPage } from "@/pages/AccountPage";
 import { AppsPage } from "@/pages/AppsPage";
+import { CdnPage } from "@/pages/CdnPage";
 import { LogsPage } from "@/pages/LogsPage";
 import { TutorialPage } from "@/pages/TutorialPage";
 import { AppShell } from "@/components/AppShell";
@@ -19,6 +20,11 @@ function parseAccountId(pathname: string): string | null {
 
 function parseAppsAccountId(pathname: string): string | null {
   const m = /^\/apps\/([^/]+)\/?$/.exec(pathname);
+  return m ? decodeURIComponent(m[1]!) : null;
+}
+
+function parseCdnAccountId(pathname: string): string | null {
+  const m = /^\/cdn\/([^/]+)\/?$/.exec(pathname);
   return m ? decodeURIComponent(m[1]!) : null;
 }
 
@@ -112,6 +118,9 @@ export function App() {
   } else if (path === "/apps" || path.startsWith("/apps/")) {
     const appsAccountId = parseAppsAccountId(path);
     page = <AppsPage accountId={appsAccountId} onSelectAccount={(id) => navigate(`/apps/${encodeURIComponent(id)}`)} />;
+  } else if (path === "/cdn" || path.startsWith("/cdn/")) {
+    const cdnAccountId = parseCdnAccountId(path);
+    page = <CdnPage accountId={cdnAccountId} onSelectAccount={(id) => navigate(`/cdn/${encodeURIComponent(id)}`)} />;
   } else if (path === "/logs" && isAdmin) {
     page = <LogsPage />;
   } else if (path === "/users" && isAdmin) {

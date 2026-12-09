@@ -183,7 +183,46 @@ describe("Turnitin / Similarity Checker integration", () => {
     assert.equal(badMagicDocx.status, 400);
   });
 
-  it("verifies Python portal_client helpers and CDN URL normalization", () => {
+  it("enforces CDN asset validation and admin-only deletion", async () => {
+    const unauth = await fetch(`${baseUrl}/api/accounts/${createdAccountId}/cdn/files`);
+    assert.equal(unauth.status, 401);
+
+    const badExt = await fetch(`${baseUrl}/api/accounts/${createdAccountId}/cdn/upload?fileName=notes.txt`, {
+      method: "POST",
+      headers: { Cookie: adminCookie, "Content-Type": "application/octet-stream" },
+      body: Buffer.from("hello"),
+    });
+    assert.equal(badExt.status, 400);
+
+    const badMagic = await fetch(`${baseUrl}/api/accounts/${createdAccountId}/cdn/upload?fileName=fake.png`, {
+      method: "POST",
+      headers: { Cookie: adminCookie, "Content-Type": "application/octet-stream" },
+      body: Buffer.from("NOT_PNG"),
+    });
+    assert.equal(badMagic.status, 400);
+
+    const validPng = await fetch(`${baseUrl}/api/accounts/${createdAccountId}/cdn/upload?fileName=ok.png`, {
+      method: "POST",
+      headers: { Cookie: adminCookie, "Content-Type": "application/octet-stream" },
+      body: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    });
+    // Lolos validasi format & magic bytes lalu berhenti karena akun dummy belum login
+    assert.equal(validPng.status, 409);
+
+    const uLogin = await fetch(`${baseUrl}/api/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "viewer1", password: "viewer-password-123" }),
+    });
+    const userCookie = uLogin.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const delDenied = await fetch(`${baseUrl}/api/accounts/${createdAccountId}/cdn/files/abc123?source=upload`, {
+      method: "DELETE",
+      headers: { Cookie: userCookie },
+    });
+    assert.equal(delDenied.status, 403);
+  });
+
+  it("verifies Python portal_client helpers, Flight T-chunks, and CDN URL normalization", () => {
     const py = spawnSync(
       process.platform === "win32" ? "python" : "python3",
       [
@@ -200,6 +239,8 @@ assert pc._doc_content_type("paper.docx").endswith("document")
 assert pc._doc_content_type("slides.pptx").endswith("presentation")
 assert pc._normalize_similarity_item({"_id": "1", "documentName": "tes.pdf", "status": "reviewed", "plagiarismPercentage": 12, "finalDocument": "r/1.pdf"}, pc.PP_CDN)["downloadUrl"] == "https://cdn.premiumportal.id/be/r/1.pdf"
 assert pc.extract_data_line('0:{"a":"b"}\\n1:{"success":true,"data":{"point":3}}')["data"]["point"] == 3
+flight = '2:T18,https://example.com/file1:{"success":true,"data":{"url":"$2"}}'
+assert pc.extract_data_line(flight)["data"]["url"] == "https://example.com/file"
 body, ctype = pc._build_multipart_action([("1_mode", "regular"), ("1_includeQuotes", "true")], ("1_file", 'bad"name\\n.pdf', "application/pdf", b"%PDF-1.4"))
 assert ctype.startswith("multipart/form-data; boundary=")
 text = body.decode("utf-8")

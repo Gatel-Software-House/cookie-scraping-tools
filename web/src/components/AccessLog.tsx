@@ -22,6 +22,8 @@ const EVENT_LABEL: Record<AccessLogDto["event"], string> = {
   "account-change": "Account changed",
   backup: "Cookie backup",
   "turnitin-check": "Turnitin check",
+  "cdn-upload": "CDN upload",
+  "cdn-delete": "CDN delete",
 };
 
 const formatTime = (ts: number) =>

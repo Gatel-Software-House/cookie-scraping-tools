@@ -309,4 +309,56 @@ export function fetchSimilarityAllLive(accessToken: string) {
   }>("portal_client.py", { mode: "similarity-all", accessToken }, 60_000);
 }
 
+
+// ---------- PPE CDN Storage & Asset Upload (ppe.premiumportal.id) ----------
+
+export interface CdnStorageFile {
+  id: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  url: string | null;
+  downloadUrl: string | null;
+  service: string;
+  createdAt: string | null;
+}
+
+export interface CdnUploadItem {
+  id: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  url: string | null;
+  status: string | null;
+  createdAt: string | null;
+}
+
+export interface CdnUsage {
+  currentBytes: number;
+  limitBytes: number;
+}
+
+export function fetchCdnListLive(accessToken: string) {
+  return runPython<{
+    ok: true;
+    usage: CdnUsage;
+    storageFiles: CdnStorageFile[];
+    uploads: CdnUploadItem[];
+  }>("portal_client.py", { mode: "cdn-list", accessToken }, 45_000);
+}
+
+export function uploadCdnAssetLive(
+  accessToken: string,
+  input: { filePath: string; fileName: string; mimeType: string },
+) {
+  return runPython<{ ok: true; key: string; upload: CdnUploadItem }>(
+    "portal_client.py",
+    { mode: "cdn-upload", accessToken, ...input },
+    180_000,
+  );
+}
+
+export function deleteCdnFileLive(accessToken: string, id: string, source: "storage" | "upload") {
+  return runPython<{ ok: true }>("portal_client.py", { mode: "cdn-delete", accessToken, id, source });
+}
 export type { ListAppsResult, GetCookiesResult, GetCredsResult };

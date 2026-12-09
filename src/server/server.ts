@@ -54,6 +54,8 @@ import {
   type AccountRow,
 } from "./accounts.js";
 import {
+  deleteCdnFileLive,
+  fetchCdnListLive,
   fetchItemCookiesLive,
   fetchItemCredsLive,
   fetchListAccountsLive,
@@ -62,6 +64,7 @@ import {
   fetchSimilarityProgressLive,
   fetchSimilarityStatusLive,
   submitSimilarityCheckLive,
+  uploadCdnAssetLive,
 } from "./portal.js";
 import { refreshAccountLocked } from "./refresh.js";
 import { buildAppsBundle, cancelBackup, defaultDailyCap, defaultDelaySec, getBackupJob, getBackupPreview, startBackup } from "./backup.js";
@@ -1103,6 +1106,159 @@ await app.register(async (scoped) => {
         logRun(accountId, "item-fetch", true, `Turnitin (${rawName}, ${mode}): submitted`, Date.now() - t0);
         logCheck(true, `${rawName} (${mode})`);
         return { ok: true, engine: res.engine ?? engine ?? "ppe", id: res.id, historyId: res.historyId };
+      } finally {
+        await unlink(tempPath).catch(() => {});
+      }
+    },
+  );
+});
+
+// ---------- PPE CDN Assets & Storage (ppe.premiumportal.id) ----------
+
+const CDN_ASSET_TYPES: Record<string, { mime: string; maxBytes: number }> = {
+  ".png": { mime: "image/png", maxBytes: 10 * 1024 * 1024 },
+  ".jpg": { mime: "image/jpeg", maxBytes: 10 * 1024 * 1024 },
+  ".jpeg": { mime: "image/jpeg", maxBytes: 10 * 1024 * 1024 },
+  ".webp": { mime: "image/webp", maxBytes: 10 * 1024 * 1024 },
+  ".gif": { mime: "image/gif", maxBytes: 10 * 1024 * 1024 },
+  ".mp4": { mime: "video/mp4", maxBytes: 100 * 1024 * 1024 },
+  ".webm": { mime: "video/webm", maxBytes: 100 * 1024 * 1024 },
+  ".mov": { mime: "video/quicktime", maxBytes: 100 * 1024 * 1024 },
+  ".mp3": { mime: "audio/mpeg", maxBytes: 100 * 1024 * 1024 },
+  ".m4a": { mime: "audio/mp4", maxBytes: 100 * 1024 * 1024 },
+  ".wav": { mime: "audio/wav", maxBytes: 100 * 1024 * 1024 },
+  ".ogg": { mime: "audio/ogg", maxBytes: 100 * 1024 * 1024 },
+};
+const CDN_MAX_BYTES = 100 * 1024 * 1024;
+
+function matchesAssetMagic(buf: Buffer, ext: string): boolean {
+  if (ext === ".png") return buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  if (ext === ".jpg" || ext === ".jpeg") return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  if (ext === ".gif") return buf.length >= 6 && (buf.subarray(0, 6).toString("ascii") === "GIF87a" || buf.subarray(0, 6).toString("ascii") === "GIF89a");
+  if (ext === ".webp") return buf.length >= 12 && buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP";
+  if (ext === ".wav") return buf.length >= 12 && buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WAVE";
+  if (ext === ".ogg") return buf.length >= 4 && buf.subarray(0, 4).toString("ascii") === "OggS";
+  if (ext === ".webm") return buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+  if (ext === ".mp4" || ext === ".mov" || ext === ".m4a") return buf.length >= 8 && buf.subarray(4, 8).toString("ascii") === "ftyp";
+  if (ext === ".mp3") return buf.length >= 3 && (buf.subarray(0, 3).toString("ascii") === "ID3" || (buf[0] === 0xff && (buf[1]! & 0xe0) === 0xe0));
+  return false;
+}
+
+app.get<{ Params: { id: string } }>("/api/accounts/:id/cdn/files", USER, async (req, reply) => {
+  const accountId = req.params.id;
+  if (!getAccount(accountId)) {
+    reply.code(404);
+    return { error: "Account not found" };
+  }
+  const accessToken = await portalAccessToken(accountId);
+  if (!accessToken) {
+    reply.code(409);
+    return { error: "No valid login session for this account yet. Wait for the worker to sign in." };
+  }
+  const res = await retryOnAuthError(accountId, accessToken, (t) => fetchCdnListLive(t));
+  if (!res.ok) {
+    reply.code(502);
+    return { error: res.error };
+  }
+  const isAdmin = req.user!.role === "admin";
+  return {
+    ok: true,
+    usage: res.usage,
+    uploads: res.uploads,
+    // Riwayat dokumen similarity-checker tetap khusus admin.
+    storageFiles: isAdmin ? res.storageFiles : res.storageFiles.filter((f) => f.service !== "similarity-checker"),
+  };
+});
+
+app.delete<{ Params: { id: string; fileId: string }; Querystring: { source?: string } }>(
+  "/api/accounts/:id/cdn/files/:fileId",
+  async (req, reply) => {
+    const { id: accountId, fileId } = req.params;
+    const logDel = (ok: boolean, message?: string) => logAccess(req, "cdn-delete", { ok, accountId, itemId: fileId, message });
+    if (!getAccount(accountId)) {
+      logDel(false, "Account not found");
+      reply.code(404);
+      return { error: "Account not found" };
+    }
+    if (!/^[A-Za-z0-9_-]{1,120}$/.test(fileId)) {
+      logDel(false, "Invalid file id");
+      reply.code(400);
+      return { error: "Invalid file id" };
+    }
+    const source = req.query.source === "upload" ? "upload" : "storage";
+    const accessToken = await portalAccessToken(accountId);
+    if (!accessToken) {
+      logDel(false, "No valid login session yet");
+      reply.code(409);
+      return { error: "No valid login session for this account yet. Wait for the worker to sign in." };
+    }
+    const res = await retryOnAuthError(accountId, accessToken, (t) => deleteCdnFileLive(t, fileId, source));
+    if (!res.ok) {
+      logDel(false, res.error);
+      reply.code(502);
+      return { error: res.error };
+    }
+    logDel(true, `${source}:${fileId}`);
+    return { ok: true };
+  },
+);
+
+await app.register(async (scoped) => {
+  scoped.addContentTypeParser("application/octet-stream", { parseAs: "buffer" }, (_req, body, done) => done(null, body));
+  scoped.post<{ Params: { id: string }; Querystring: { fileName?: string } }>(
+    "/api/accounts/:id/cdn/upload",
+    { ...USER, bodyLimit: CDN_MAX_BYTES + 64 * 1024 },
+    async (req, reply) => {
+      const accountId = req.params.id;
+      const t0 = Date.now();
+      const logUp = (ok: boolean, message?: string) => logAccess(req, "cdn-upload", { ok, accountId, message });
+      if (!getAccount(accountId)) {
+        logUp(false, "Account not found");
+        reply.code(404);
+        return { error: "Account not found" };
+      }
+      const rawName = typeof req.query.fileName === "string" ? basename(req.query.fileName).replace(/[\u0000-\u001f\u007f]/g, "") : "";
+      const lower = rawName.toLowerCase();
+      const ext = Object.keys(CDN_ASSET_TYPES).find((e) => lower.endsWith(e)) ?? null;
+      if (!rawName || !ext) {
+        logUp(false, "Unsupported asset format");
+        reply.code(400);
+        return { error: "Unsupported format. PPE CDN permits png, jpg, webp, gif, mp4, webm, mov, mp3, m4a, wav, ogg." };
+      }
+      const rule = CDN_ASSET_TYPES[ext]!;
+      const buf = Buffer.isBuffer(req.body) ? req.body : null;
+      if (!buf || buf.length === 0 || buf.length > rule.maxBytes) {
+        logUp(false, "Invalid asset size");
+        reply.code(400);
+        return { error: `File must be non-empty and at most ${Math.floor(rule.maxBytes / (1024 * 1024))} MB.` };
+      }
+      if (!matchesAssetMagic(buf, ext)) {
+        logUp(false, "Asset signature mismatch");
+        reply.code(400);
+        return { error: `File contents do not match ${ext} format.` };
+      }
+      const accessToken = await portalAccessToken(accountId);
+      if (!accessToken) {
+        logRun(accountId, "item-fetch", false, `CDN upload (${rawName}): no valid login session yet`, Date.now() - t0);
+        logUp(false, "No valid login session yet");
+        reply.code(409);
+        return { error: "No valid login session for this account yet. Wait for the worker to sign in." };
+      }
+      const tempPath = join(tmpdir(), `cv-cdn-${randomBytes(12).toString("hex")}${ext}`);
+      try {
+        await writeFile(tempPath, buf);
+        const res = await retryOnAuthError(accountId, accessToken, (t) =>
+          uploadCdnAssetLive(t, { filePath: tempPath, fileName: rawName, mimeType: rule.mime }),
+        );
+        if (!res.ok) {
+          logRun(accountId, "item-fetch", false, `CDN upload (${rawName}): ${res.error}`, Date.now() - t0);
+          logUp(false, `${rawName}: ${res.error}`);
+          reply.code(502);
+          return { error: res.error };
+        }
+        logRun(accountId, "item-fetch", true, `CDN upload (${rawName}): ${res.upload.url ?? "ok"}`, Date.now() - t0);
+        logUp(true, rawName);
+        return { ok: true, key: res.key, upload: res.upload };
       } finally {
         await unlink(tempPath).catch(() => {});
       }

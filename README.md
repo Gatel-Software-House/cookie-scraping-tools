@@ -235,7 +235,18 @@ Reverse-engineered from `Extension - Premium Portal Extended 1.0.1`
 
 In the dashboard, selecting **Turnitins.ai** opens the built-in Similarity
 Checker panel for that account (quota, upload, live progress polling, and report
-download).
+download). Upload history and CDN records are visible to admins only (`Logs -> Turnitin CDN`).
+
+## PPE CDN Storage (`/cdn`)
+
+Accessible to both **admin** and **user** roles:
+
+- Lists PPE R2 storage (`listStorageAction`) and presentation assets (`listUploadsAction`).
+- Uploads permitted media assets (`presignUploadAction` -> R2 `PUT` -> `completeUploadAction`)
+  and returns the public `cdn-ppe.premiumportal.id` URL (`png`, `jpg`, `webp`, `gif` up to
+  10 MB; `mp4`, `webm`, `mov`, `mp3`, `m4a`, `wav`, `ogg` up to 100 MB, enforced by the
+  PPE backend).
+- Non-admin users do not see `similarity-checker` files or delete controls.
 `getUserAccounts` is still available server-side
 (`POST /api/accounts/:id/apps/:appId/list-accounts/fetch`) for apps that only
 expose a shared list, but the dashboard uses the per-item endpoint for

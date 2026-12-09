@@ -164,19 +164,47 @@ def call_form_action_on(
     return session.post(f"{base_url}{referer_path}", headers=headers, data=body, timeout=timeout)
 
 
+def _resolve_flight_refs(node, refs: dict[str, str]):
+    if isinstance(node, str) and node.startswith("$") and node[1:] in refs:
+        return refs[node[1:]]
+    if isinstance(node, list):
+        return [_resolve_flight_refs(x, refs) for x in node]
+    if isinstance(node, dict):
+        return {k: _resolve_flight_refs(v, refs) for k, v in node.items()}
+    return node
+
+
 def extract_data_line(body: str) -> dict | None:
-    """RSC flight payload: cari baris '<id>:{...}' yang berisi {"success":...}."""
-    for line in body.split("\n"):
-        idx = line.find(":{")
-        if idx == -1 or idx > 4:
+    """RSC flight payload: dukung inline JSON dan chunk teks <id>:T<hex>,<bytes>."""
+    raw = body.encode("utf-8")
+    refs: dict[str, str] = {}
+    pos = 0
+    n = len(raw)
+    t_hdr = re.compile(rb"([0-9a-fA-F]{1,4}):T([0-9a-fA-F]+),")
+    j_hdr = re.compile(rb"([0-9a-fA-F]{1,4}):")
+    while pos < n:
+        while pos < n and raw[pos : pos + 1] in (b"\r", b"\n"):
+            pos += 1
+        if pos >= n:
+            break
+        tm = t_hdr.match(raw, pos)
+        if tm:
+            cid = tm.group(1).decode("ascii")
+            clen = int(tm.group(2), 16)
+            start = tm.end()
+            end = min(n, start + clen)
+            refs[cid] = raw[start:end].decode("utf-8", errors="replace")
+            pos = end
             continue
-        candidate = line[idx + 1 :]
-        if '"success"' not in candidate:
-            continue
-        try:
-            return json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
+        nl = raw.find(b"\n", pos)
+        line = raw[pos:] if nl == -1 else raw[pos:nl]
+        pos = n if nl == -1 else nl + 1
+        jm = j_hdr.match(line)
+        if jm and line[jm.end() : jm.end() + 1] == b"{" and b'"success"' in line:
+            try:
+                return _resolve_flight_refs(json.loads(line[jm.end() :].decode("utf-8")), refs)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                continue
     return None
 
 
@@ -731,6 +759,215 @@ def run_similarity_all(req: dict):
         print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
 
 
+def _ppe_storage_list(session: "requests.Session", page: int = 1, limit: int = 50) -> dict:
+    acts, page_res = find_actions_on(session, PPE_BASE, "/dashboard", ["listStorageAction"])
+    if _is_auth_redirect(page_res):
+        return {"ok": False, "error": "status 401: session expired"}
+    if _is_non_subs(page_res):
+        return {"ok": False, "error": "This account has no active PPE subscription"}
+    h = acts.get("listStorageAction")
+    if not h:
+        return {"ok": False, "error": "listStorageAction not found (site markup changed?)"}
+    r = call_action_on(session, PPE_BASE, "/dashboard", h, [{"page": str(page), "limit": str(limit)}])
+    parsed = extract_data_line(r.text)
+    if not parsed or not parsed.get("success"):
+        return {"ok": False, "error": _ppe_error(r, parsed, "failed to load storage list")}
+    payload = (parsed.get("data") or {}).get("data") or {}
+    files = payload.get("files") or []
+    return {
+        "ok": True,
+        "usage": {
+            "currentBytes": int(payload.get("currentUsage") or 0),
+            "limitBytes": int(payload.get("limitBytes") or 0),
+        },
+        "files": [
+            {
+                "id": f.get("id"),
+                "name": f.get("name") or "file",
+                "size": int(f.get("size") or 0),
+                "mimeType": f.get("type") or "application/octet-stream",
+                "url": f.get("url"),
+                "downloadUrl": f.get("downloadUrl") or f.get("url"),
+                "service": f.get("service") or "storage",
+                "createdAt": f.get("createdAt"),
+            }
+            for f in files
+            if isinstance(f, dict) and f.get("id")
+        ],
+    }
+
+
+def _ppe_uploads_list(session: "requests.Session", limit: int = 60) -> dict:
+    path = "/dashboard/presentation"
+    acts, page_res = find_actions_on(session, PPE_BASE, path, ["listUploadsAction"])
+    if _is_auth_redirect(page_res):
+        return {"ok": False, "error": "status 401: session expired"}
+    if _is_non_subs(page_res):
+        return {"ok": True, "uploads": []}
+    h = acts.get("listUploadsAction")
+    if not h:
+        return {"ok": True, "uploads": []}
+    r = call_action_on(session, PPE_BASE, path, h, [{"limit": limit, "sortType": "desc"}])
+    parsed = extract_data_line(r.text)
+    if not parsed or not parsed.get("success"):
+        return {"ok": False, "error": _ppe_error(r, parsed, "failed to load uploads")}
+    rows = (parsed.get("data") or {}).get("data") or []
+    return {
+        "ok": True,
+        "uploads": [
+            {
+                "id": u.get("id"),
+                "name": u.get("originalName") or u.get("name") or "asset",
+                "size": int(u.get("size") or 0),
+                "mimeType": u.get("mimeType") or "application/octet-stream",
+                "url": u.get("url"),
+                "status": u.get("status"),
+                "createdAt": u.get("createdAt"),
+            }
+            for u in rows
+            if isinstance(u, dict) and u.get("id")
+        ],
+    }
+
+
+def run_cdn_list(req: dict):
+    access_token = req.get("accessToken")
+    if not access_token:
+        print(json.dumps({"ok": False, "error": "accessToken is required"}))
+        return
+    session = _ppe_session(access_token)
+    try:
+        st = _ppe_storage_list(session)
+        if not st.get("ok"):
+            print(json.dumps(st))
+            return
+        up = _ppe_uploads_list(session)
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "usage": st["usage"],
+                    "storageFiles": st["files"],
+                    "uploads": up.get("uploads", []) if up.get("ok") else [],
+                }
+            )
+        )
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+
+
+def run_cdn_upload(req: dict):
+    access_token = req.get("accessToken")
+    file_path = req.get("filePath")
+    file_name = req.get("fileName") or "asset.png"
+    mime_type = req.get("mimeType") or "application/octet-stream"
+    if not access_token or not file_path or not os.path.isfile(file_path):
+        print(json.dumps({"ok": False, "error": "accessToken and valid filePath are required"}))
+        return
+    path = "/dashboard/presentation"
+    session = _ppe_session(access_token)
+    try:
+        acts, page_res = find_actions_on(session, PPE_BASE, path, ["presignUploadAction", "completeUploadAction"])
+        if _is_auth_redirect(page_res):
+            print(json.dumps({"ok": False, "error": "status 401: session expired"}))
+            return
+        if _is_non_subs(page_res):
+            print(json.dumps({"ok": False, "error": "This account has no active PPE subscription"}))
+            return
+        pre_h = acts.get("presignUploadAction")
+        comp_h = acts.get("completeUploadAction")
+        if not pre_h or not comp_h:
+            print(json.dumps({"ok": False, "error": "upload actions not found (site markup changed?)"}))
+            return
+        with open(file_path, "rb") as f:
+            raw = f.read()
+        r_pre = call_action_on(
+            session,
+            PPE_BASE,
+            path,
+            pre_h,
+            [{"filename": file_name, "mimeType": mime_type, "size": len(raw)}],
+        )
+        p_pre = extract_data_line(r_pre.text)
+        if not p_pre or not p_pre.get("success"):
+            print(json.dumps({"ok": False, "error": _ppe_error(r_pre, p_pre, "failed to presign upload")}))
+            return
+        pre_data = ((p_pre.get("data") or {}).get("data")) or {}
+        upload_url = pre_data.get("uploadUrl")
+        method = pre_data.get("method") or "PUT"
+        headers = pre_data.get("headers") or {}
+        key = pre_data.get("key")
+        public_id = (pre_data.get("upload") or {}).get("id")
+        if not upload_url or not key or not public_id:
+            print(json.dumps({"ok": False, "error": "incomplete presign response"}))
+            return
+        r_put = session.request(method, upload_url, headers=headers, data=raw, timeout=180)
+        if r_put.status_code < 200 or r_put.status_code >= 300:
+            print(json.dumps({"ok": False, "error": f"R2 storage upload failed (status {r_put.status_code})"}))
+            return
+        r_comp = call_action_on(session, PPE_BASE, path, comp_h, [{"publicId": public_id, "key": key}])
+        p_comp = extract_data_line(r_comp.text)
+        if not p_comp or not p_comp.get("success"):
+            print(json.dumps({"ok": False, "error": _ppe_error(r_comp, p_comp, "failed to finalize upload")}))
+            return
+        u = ((p_comp.get("data") or {}).get("data")) or {}
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "key": key,
+                    "upload": {
+                        "id": u.get("id") or public_id,
+                        "name": u.get("originalName") or file_name,
+                        "size": int(u.get("size") or len(raw)),
+                        "mimeType": u.get("mimeType") or mime_type,
+                        "url": u.get("url"),
+                        "status": u.get("status") or "completed",
+                        "createdAt": u.get("createdAt"),
+                    },
+                }
+            )
+        )
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+
+
+def run_cdn_delete(req: dict):
+    access_token = req.get("accessToken")
+    file_id = req.get("id")
+    source = req.get("source") or "storage"
+    if not access_token or not file_id:
+        print(json.dumps({"ok": False, "error": "accessToken and id are required"}))
+        return
+    session = _ppe_session(access_token)
+    try:
+        if source == "upload":
+            path = "/dashboard/presentation"
+            acts, page_res = find_actions_on(session, PPE_BASE, path, ["deleteUploadAction"])
+            action_name = "deleteUploadAction"
+        else:
+            path = "/dashboard/setting"
+            acts, page_res = find_actions_on(session, PPE_BASE, path, ["deleteStorageFileAction"])
+            action_name = "deleteStorageFileAction"
+        if _is_auth_redirect(page_res):
+            print(json.dumps({"ok": False, "error": "status 401: session expired"}))
+            return
+        if _is_non_subs(page_res):
+            print(json.dumps({"ok": False, "error": "This account has no active PPE subscription"}))
+            return
+        h = acts.get(action_name)
+        if not h:
+            print(json.dumps({"ok": False, "error": f"{action_name} not found (site markup changed?)"}))
+            return
+        r = call_action_on(session, PPE_BASE, path, h, [file_id])
+        parsed = extract_data_line(r.text)
+        if not parsed or not parsed.get("success"):
+            print(json.dumps({"ok": False, "error": _ppe_error(r, parsed, "failed to delete CDN file")}))
+            return
+        print(json.dumps({"ok": True}))
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+
 def main():
     raw = sys.stdin.read()
     try:
@@ -756,6 +993,15 @@ def main():
         return
     if req.get("mode") == "similarity-all":
         run_similarity_all(req)
+        return
+    if req.get("mode") == "cdn-list":
+        run_cdn_list(req)
+        return
+    if req.get("mode") == "cdn-upload":
+        run_cdn_upload(req)
+        return
+    if req.get("mode") == "cdn-delete":
+        run_cdn_delete(req)
         return
     email = req.get("email")
     password = req.get("password")
