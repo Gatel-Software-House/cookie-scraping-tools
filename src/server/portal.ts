@@ -212,4 +212,101 @@ export function fetchItemCredsLive(accessToken: string, itemId: string) {
   return runPython<{ ok: true } & PortalCreds>("apps_client.py", { mode: "get-creds", accessToken, itemId });
 }
 
+// ---------- Turnitin / Similarity Checker (ppe.premiumportal.id) ----------
+
+export type TurnitinEngine = "ppe" | "turnitinsai";
+
+export interface SimilarityItem {
+  id: string;
+  historyId: string | null;
+  fileName: string;
+  plagiarismPercentage: number;
+  status: string;
+  createdAt: string | null;
+  downloadUrl: string | null;
+  rawPath?: string | null;
+}
+export interface SimilarityPagination {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface SimilarityStatus {
+  engine?: TurnitinEngine;
+  points: number;
+  items: SimilarityItem[];
+  pagination: SimilarityPagination;
+}
+
+export function fetchSimilarityStatusLive(accessToken: string, page = 1, limit = 7, engine?: TurnitinEngine) {
+  return runPython<{ ok: true } & SimilarityStatus>("portal_client.py", {
+    mode: "similarity-status",
+    accessToken,
+    page,
+    limit,
+    ...(engine ? { engine } : {}),
+  });
+}
+
+export interface SimilaritySubmitInput {
+  filePath: string;
+  fileName: string;
+  mode: "regular" | "advanced";
+  includeQuotes: boolean;
+  includeBibliography: boolean;
+  includeLogo: boolean;
+  engine?: TurnitinEngine;
+}
+
+export function submitSimilarityCheckLive(accessToken: string, input: SimilaritySubmitInput) {
+  return runPython<{ ok: true; engine?: TurnitinEngine; id: string | null; historyId: string | null }>(
+    "portal_client.py",
+    {
+      mode: "similarity-submit",
+      accessToken,
+      filePath: input.filePath,
+      fileName: input.fileName,
+      checkMode: input.mode,
+      includeQuotes: input.includeQuotes,
+      includeBibliography: input.includeBibliography,
+      includeLogo: input.includeLogo,
+      ...(input.engine ? { engine: input.engine } : {}),
+    },
+    120_000,
+  );
+}
+
+export interface SimilarityProgress {
+  engine?: TurnitinEngine;
+  id: string;
+  status: string;
+  progress: number;
+  plagiarismPercentage: number;
+  downloadUrl: string | null;
+}
+
+export function fetchSimilarityProgressLive(accessToken: string, id: string, engine?: TurnitinEngine) {
+  return runPython<{ ok: true } & SimilarityProgress>("portal_client.py", {
+    mode: "similarity-progress",
+    accessToken,
+    id,
+    ...(engine ? { engine } : {}),
+  });
+}
+
+export interface SimilarityAllItem extends SimilarityItem {
+  engine: TurnitinEngine;
+}
+
+export function fetchSimilarityAllLive(accessToken: string) {
+  return runPython<{
+    ok: true;
+    ppePoints: number | null;
+    turnitinsaiPoints: number | null;
+    items: SimilarityAllItem[];
+  }>("portal_client.py", { mode: "similarity-all", accessToken }, 60_000);
+}
+
 export type { ListAppsResult, GetCookiesResult, GetCredsResult };

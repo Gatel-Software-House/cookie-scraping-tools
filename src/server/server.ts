@@ -1,9 +1,11 @@
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import fastifyStatic from "@fastify/static";
 import fastifyCookie from "@fastify/cookie";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, unlink, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { assertServerConfig, config } from "./config.js";
 import { renderLanding } from "./landing.js";
 import { makeSession, verifySession } from "./crypto.js";
@@ -51,11 +53,20 @@ import {
   updateAccount,
   type AccountRow,
 } from "./accounts.js";
-import { fetchItemCookiesLive, fetchItemCredsLive, fetchListAccountsLive, fetchManualAccountsLive } from "./portal.js";
+import {
+  fetchItemCookiesLive,
+  fetchItemCredsLive,
+  fetchListAccountsLive,
+  fetchManualAccountsLive,
+  fetchSimilarityAllLive,
+  fetchSimilarityProgressLive,
+  fetchSimilarityStatusLive,
+  submitSimilarityCheckLive,
+} from "./portal.js";
 import { refreshAccountLocked } from "./refresh.js";
 import { buildAppsBundle, cancelBackup, defaultDailyCap, defaultDelaySec, getBackupJob, getBackupPreview, startBackup } from "./backup.js";
 import { logRun } from "./db.js";
-import { KEEP_ACCESS_LOGS, listAccessLogs, logAccess } from "./access.js";
+import { KEEP_ACCESS_LOGS, listAccessLogs, listTurnitinAccessLogs, logAccess } from "./access.js";
 import { BusyError, apiLimiter, passwordGate, refundAttempt, requestLimiter, takeAttempt } from "./ratelimit.js";
 import { contentSecurityPolicy } from "./security.js";
 import { renderIndex, renderLlms, renderRobots, renderSitemap, siteUrl } from "./seo.js";
@@ -873,6 +884,230 @@ app.post<{ Params: { id: string; appId: string } }>("/api/accounts/:id/apps/:app
   logRun(accountId, "item-fetch", true, `${appLabel}: user fetched ${accounts.length} account(s)`, Date.now() - t0);
   logGet(true, `${accounts.length} account(s) for ${appLabel}`);
   return { ok: true, accounts };
+});
+
+// ---------- Turnitin / Similarity Checker (ppe.premiumportal.id) ----------
+
+const TURNITIN_MAX_BYTES = 20 * 1024 * 1024;
+
+const parseEngine = (raw: unknown) => (raw === "ppe" || raw === "turnitinsai" ? raw : undefined);
+// Simpan checkId milik user non-admin selama sesi proses agar hanya bisa poll unggahannya sendiri.
+const ownedTurnitinChecks = new Map<string, string>();
+const rememberOwnedCheck = (checkId: string, username: string) => {
+  if (ownedTurnitinChecks.size > 2000) ownedTurnitinChecks.clear();
+  ownedTurnitinChecks.set(checkId, username);
+};
+
+app.get<{ Params: { id: string }; Querystring: { page?: string; limit?: string; engine?: string } }>(
+  "/api/accounts/:id/turnitin/status",
+  USER,
+  async (req, reply) => {
+    const accountId = req.params.id;
+    if (!getAccount(accountId)) {
+      reply.code(404);
+      return { error: "Account not found" };
+    }
+    const isAdmin = req.user!.role === "admin";
+    const page = Math.max(1, readInt(req.query.page, 1) ?? 1);
+    const limit = Math.min(50, Math.max(1, readInt(req.query.limit, 7) ?? 7));
+    const engine = parseEngine(req.query.engine);
+    const accessToken = await portalAccessToken(accountId);
+    if (!accessToken) {
+      reply.code(409);
+      return { error: "No valid login session for this account yet. Wait for the worker to sign in." };
+    }
+    const res = await retryOnAuthError(accountId, accessToken, (t) => fetchSimilarityStatusLive(t, page, limit, engine));
+    if (!res.ok) {
+      reply.code(502);
+      return { error: res.error };
+    }
+    return {
+      ok: true,
+      engine: res.engine ?? "ppe",
+      points: res.points,
+      items: isAdmin ? res.items : [],
+      pagination: isAdmin ? res.pagination : { page: 1, limit, total: 0, totalPages: 1 },
+    };
+  },
+);
+
+app.get<{ Params: { id: string; checkId: string }; Querystring: { engine?: string } }>(
+  "/api/accounts/:id/turnitin/progress/:checkId",
+  USER,
+  async (req, reply) => {
+    const { id: accountId, checkId } = req.params;
+    if (!getAccount(accountId)) {
+      reply.code(404);
+      return { error: "Account not found" };
+    }
+    if (!/^[A-Za-z0-9_-]{1,120}$/.test(checkId)) {
+      reply.code(400);
+      return { error: "Invalid check id" };
+    }
+    if (req.user!.role !== "admin" && ownedTurnitinChecks.get(checkId) !== req.user!.username) {
+      reply.code(403);
+      return { error: "Admin access required to view other users' checks." };
+    }
+    const engine = parseEngine(req.query.engine);
+    const accessToken = await portalAccessToken(accountId);
+    if (!accessToken) {
+      reply.code(409);
+      return { error: "No valid login session for this account yet. Wait for the worker to sign in." };
+    }
+    const res = await retryOnAuthError(accountId, accessToken, (t) => fetchSimilarityProgressLive(t, checkId, engine));
+    if (!res.ok) {
+      reply.code(502);
+      return { error: res.error };
+    }
+    return {
+      ok: true,
+      engine: res.engine ?? engine ?? "ppe",
+      id: res.id,
+      status: res.status,
+      progress: res.progress,
+      plagiarismPercentage: res.plagiarismPercentage,
+      downloadUrl: res.downloadUrl,
+    };
+  },
+);
+
+/** Riwayat semua file & URL CDN yang terupload (PPE + Turnitins.ai + log website) -- khusus admin. */
+app.get("/api/turnitin/cdn-history", async () => {
+  const activeAccounts = listAccounts();
+  const localUploads = listTurnitinAccessLogs(200);
+  const uploaderByKey = new Map<string, string>();
+  for (const row of localUploads) {
+    if (!row.ok || !row.username || !row.account_id || !row.message) continue;
+    const fileName = row.message.replace(/\s+\((regular|advanced)\)$/, "");
+    const key = `${row.account_id}::${fileName}`;
+    if (!uploaderByKey.has(key)) uploaderByKey.set(key, row.username);
+  }
+
+  const results = await Promise.all(
+    activeAccounts.map(async (acc) => {
+      const token = await portalAccessToken(acc.id);
+      if (!token) {
+        return {
+          account: { accountId: acc.id, accountLabel: acc.label, ppePoints: null, turnitinsaiPoints: null, error: "No valid login session" },
+          items: [],
+        };
+      }
+      const res = await retryOnAuthError(acc.id, token, (t) => fetchSimilarityAllLive(t));
+      if (!res.ok) {
+        return {
+          account: { accountId: acc.id, accountLabel: acc.label, ppePoints: null, turnitinsaiPoints: null, error: res.error },
+          items: [],
+        };
+      }
+      return {
+        account: {
+          accountId: acc.id,
+          accountLabel: acc.label,
+          ppePoints: res.ppePoints,
+          turnitinsaiPoints: res.turnitinsaiPoints,
+          error: null,
+        },
+        items: res.items.map((it) => ({
+          ...it,
+          accountId: acc.id,
+          accountLabel: acc.label,
+          cdnUrl: it.downloadUrl,
+          uploadedBy: uploaderByKey.get(`${acc.id}::${it.fileName}`) ?? null,
+        })),
+      };
+    }),
+  );
+
+  const items = results.flatMap((r) => r.items).sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
+  return {
+    accounts: results.map((r) => r.account),
+    items,
+    localUploads,
+  };
+});
+
+await app.register(async (scoped) => {
+  scoped.addContentTypeParser("application/octet-stream", { parseAs: "buffer" }, (_req, body, done) => done(null, body));
+  scoped.post<{
+    Params: { id: string };
+    Querystring: { fileName?: string; mode?: string; includeQuotes?: string; includeBibliography?: string; includeLogo?: string; engine?: string };
+  }>(
+    "/api/accounts/:id/turnitin/check",
+    { ...USER, bodyLimit: TURNITIN_MAX_BYTES + 64 * 1024 },
+    async (req, reply) => {
+      const accountId = req.params.id;
+      const t0 = Date.now();
+      const logCheck = (ok: boolean, message?: string) => logAccess(req, "turnitin-check", { ok, accountId, message });
+      if (!getAccount(accountId)) {
+        logCheck(false, "Account not found");
+        reply.code(404);
+        return { error: "Account not found" };
+      }
+      const rawName = typeof req.query.fileName === "string" ? basename(req.query.fileName).replace(/[\u0000-\u001f\u007f]/g, "") : "";
+      const lower = rawName.toLowerCase();
+      const engine = parseEngine(req.query.engine);
+      const allowedExts = engine === "turnitinsai" ? ([".pdf", ".docx", ".doc", ".ppt", ".pptx"] as const) : ([".pdf", ".docx"] as const);
+      const ext = allowedExts.find((e) => lower.endsWith(e)) ?? null;
+      if (!rawName || !ext) {
+        logCheck(false, "Unsupported file format");
+        reply.code(400);
+        return { error: `Only ${allowedExts.join(", ")} files are supported.` };
+      }
+      const buf = Buffer.isBuffer(req.body) ? req.body : null;
+      if (!buf || buf.length === 0 || buf.length > TURNITIN_MAX_BYTES) {
+        logCheck(false, "Invalid file size");
+        reply.code(400);
+        return { error: "File must be non-empty and at most 20 MB." };
+      }
+      const isPdf = buf.length >= 5 && buf.subarray(0, 5).toString("ascii") === "%PDF-";
+      const isZip = buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
+      const isOle = buf.length >= 4 && buf[0] === 0xd0 && buf[1] === 0xcf && buf[2] === 0x11 && buf[3] === 0xe0;
+      const magicOk = ext === ".pdf" ? isPdf : ext === ".docx" || ext === ".pptx" ? isZip : isOle;
+      if (!magicOk) {
+        logCheck(false, "File signature mismatch");
+        reply.code(400);
+        return { error: `File contents do not match ${ext} format.` };
+      }
+      const mode = req.query.mode === "advanced" ? "advanced" : "regular";
+      const includeQuotes = req.query.includeQuotes !== "0" && req.query.includeQuotes !== "false";
+      const includeBibliography = req.query.includeBibliography === "1" || req.query.includeBibliography === "true";
+      const includeLogo = req.query.includeLogo !== "0" && req.query.includeLogo !== "false";
+      const accessToken = await portalAccessToken(accountId);
+      if (!accessToken) {
+        logRun(accountId, "item-fetch", false, `Turnitin (${rawName}): no valid login session yet`, Date.now() - t0);
+        logCheck(false, "No valid login session yet");
+        reply.code(409);
+        return { error: "No valid login session for this account yet. Wait for the worker to sign in." };
+      }
+      const tempPath = join(tmpdir(), `cv-turnitin-${randomBytes(12).toString("hex")}${ext}`);
+      try {
+        await writeFile(tempPath, buf);
+        const res = await retryOnAuthError(accountId, accessToken, (t) =>
+          submitSimilarityCheckLive(t, {
+            filePath: tempPath,
+            fileName: rawName,
+            mode,
+            includeQuotes,
+            includeBibliography,
+            includeLogo,
+            engine,
+          }),
+        );
+        if (!res.ok) {
+          logRun(accountId, "item-fetch", false, `Turnitin (${rawName}): ${res.error}`, Date.now() - t0);
+          logCheck(false, `${rawName}: ${res.error}`);
+          reply.code(502);
+          return { error: res.error };
+        }
+        if (res.id) rememberOwnedCheck(res.id, req.user!.username);
+        logRun(accountId, "item-fetch", true, `Turnitin (${rawName}, ${mode}): submitted`, Date.now() - t0);
+        logCheck(true, `${rawName} (${mode})`);
+        return { ok: true, engine: res.engine ?? engine ?? "ppe", id: res.id, historyId: res.historyId };
+      } finally {
+        await unlink(tempPath).catch(() => {});
+      }
+    },
+  );
 });
 
 /** Export format Cookie-Editor JSON untuk 1 item/app tujuan, siap import ke ekstensi. */

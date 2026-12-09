@@ -5,7 +5,7 @@ import { db, now } from "./db.js";
 /** Riwayat akses dashboard: siapa (akun, IP, perangkat) login dan mengambil cookie apa. */
 
 const AUTH_EVENTS = ["login", "logout", "settings-change", "force-logout", "account-change", "backup"] as const;
-const COOKIE_EVENTS = ["cookie-get", "cookie-download", "session-download", "creds-get", "creds-view"] as const;
+const COOKIE_EVENTS = ["cookie-get", "cookie-download", "session-download", "creds-get", "creds-view", "turnitin-check"] as const;
 export type AccessType = "auth" | "cookie";
 export type AccessEvent = (typeof AUTH_EVENTS)[number] | (typeof COOKIE_EVENTS)[number];
 
@@ -103,4 +103,10 @@ export function listAccessLogs(type: AccessType, page: number, ip = ""): { rows:
     .prepare(`SELECT * FROM access_logs WHERE ${where} ORDER BY id DESC LIMIT ? OFFSET ?`)
     .all(...params, ACCESS_PAGE_SIZE, (page - 1) * ACCESS_PAGE_SIZE) as AccessLogRow[];
   return { rows, total };
+}
+
+export function listTurnitinAccessLogs(limit = 200): AccessLogRow[] {
+  return db
+    .prepare("SELECT * FROM access_logs WHERE event='turnitin-check' ORDER BY id DESC LIMIT ?")
+    .all(limit) as AccessLogRow[];
 }

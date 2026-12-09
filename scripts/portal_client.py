@@ -53,40 +53,115 @@ Input : {"mode":"manual-account","accessToken":str,"type":str}
          ".../manual-account/Gemini%20AI" -> type="Gemini AI")
 Output: {"ok":true,"accounts":[...format sama seperti list-account...]}
       | {"ok":false,"error":str}
+
+Mode "similarity-status" / "similarity-submit" / "similarity-progress" --
+Turnitin / Similarity Checker di ppe.premiumportal.id/dashboard/similarity-checker
+(fitur dari ekstensi Premium Portal Extended 1.0.1, dan tujuan redirect
+dari premiumportal.id/turnitin). Menggunakan Server Action Next.js pada
+ppe.premiumportal.id dengan cookie accessToken yang sama:
+- getSimilarityPointsAction() -> {point}
+- listSimilarityHistoryAction({page, limit}) -> {data, pagination}
+- createSimilarityAction(FormData) -> {id, historyId} (multipart $K1)
+- getSimilarityProgressAction(id) -> {status, proses, plagiarismPercentage, fileDocument}
 """
 import sys
 import json
 import re
+import os
+import uuid
 from urllib.parse import quote
 
 from curl_cffi import requests
-
 BASE = "https://premiumportal.id"
+PPE_BASE = "https://ppe.premiumportal.id"
+PPE_CDN = "https://cdn-ppe.premiumportal.id/be"
+PP_CDN = "https://cdn.premiumportal.id/be"
 UA_IMPERSONATE = "chrome120"
-
-
+def find_actions_on(
+    session: "requests.Session",
+    base_url: str,
+    path: str,
+    action_names: list[str],
+) -> tuple[dict[str, str], "requests.Response"]:
+    r = session.get(f"{base_url}{path}", timeout=20)
+    chunk_paths = sorted(set(re.findall(r"/_next/static/chunks/[A-Za-z0-9._~-]+\.js", r.text)))
+    wanted = set(action_names)
+    found: dict[str, str] = {}
+    if not wanted:
+        return found, r
+    pattern = re.compile(
+        r'\("([a-f0-9]{30,50})"[^()]*,"(' + "|".join(re.escape(n) for n in action_names) + r')"\)'
+    )
+    # Chunk khusus halaman biasanya berada di bagian akhir daftar; scan terbalik lebih cepat.
+    for chunk in reversed(chunk_paths):
+        body = session.get(f"{base_url}{chunk}", timeout=20).text
+        for m in pattern.finditer(body):
+            found[m.group(2)] = m.group(1)
+        if wanted.issubset(found.keys()):
+            break
+    return found, r
+ 
+ 
 def find_action(session: "requests.Session", path: str, action_name: str) -> str | None:
-    r = session.get(f"{BASE}{path}", timeout=20)
-    chunk_paths = sorted(set(re.findall(r"/_next/static/chunks/[A-Za-z0-9._-]+\.js", r.text)))
-    pattern = re.compile(r'\("([a-f0-9]{30,50})"[^()]*,"' + re.escape(action_name) + r'"\)')
-    for chunk in chunk_paths:
-        body = session.get(f"{BASE}{chunk}", timeout=20).text
-        m = pattern.search(body)
-        if m:
-            return m.group(1)
-    return None
+    found, _ = find_actions_on(session, BASE, path, [action_name])
+    return found.get(action_name)
 
 
-def call_action(session, referer_path, action_name_hash, args):
+def call_action_on(session, base_url, referer_path, action_name_hash, args, timeout=25):
     headers = {
         "accept": "text/x-component",
         "content-type": "text/plain;charset=UTF-8",
         "next-action": action_name_hash,
-        "referer": f"{BASE}{referer_path}",
-        "origin": BASE,
+        "referer": f"{base_url}{referer_path}",
+        "origin": base_url,
     }
-    r = session.post(f"{BASE}{referer_path}", headers=headers, data=json.dumps(args), timeout=25)
-    return r
+    return session.post(f"{base_url}{referer_path}", headers=headers, data=json.dumps(args), timeout=timeout)
+ 
+def call_action(session, referer_path, action_name_hash, args):
+    return call_action_on(session, BASE, referer_path, action_name_hash, args)
+
+
+def _build_multipart_action(fields: list[tuple[str, str]], file_field: tuple[str, str, str, bytes] | None = None) -> tuple[bytes, str]:
+    """Bangun multipart/form-data ala Next.js encodeReply: field 1_* lebih dulu, "0" paling akhir."""
+    boundary = f"----WebKitFormBoundary{uuid.uuid4().hex[:16]}"
+    chunks: list[bytes] = []
+    if file_field is not None:
+        part_name, file_name, content_type, raw = file_field
+        safe_name = file_name.replace('"', "").replace("\r", "").replace("\n", "") or "document"
+        chunks.append(
+            (
+                f'--{boundary}\r\n'
+                f'Content-Disposition: form-data; name="{part_name}"; filename="{safe_name}"\r\n'
+                f"Content-Type: {content_type}\r\n\r\n"
+            ).encode("utf-8")
+            + raw
+            + b"\r\n"
+        )
+    for k, v in fields:
+        chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8"))
+    # Next.js decodeReplyFromBusboy membaca root argumen "0" setelah part 1_* tersedia.
+    chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="0"\r\n\r\n["$K1"]\r\n--{boundary}--\r\n'.encode("utf-8"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def call_form_action_on(
+    session,
+    base_url: str,
+    referer_path: str,
+    action_name_hash: str,
+    fields: list[tuple[str, str]],
+    file_field: tuple[str, str, str, bytes] | None = None,
+    timeout=90,
+):
+    body, content_type = _build_multipart_action(fields, file_field)
+    headers = {
+        "accept": "text/x-component",
+        "content-type": content_type,
+        "next-action": action_name_hash,
+        "referer": f"{base_url}{referer_path}",
+        "origin": base_url,
+    }
+    return session.post(f"{base_url}{referer_path}", headers=headers, data=body, timeout=timeout)
 
 
 def extract_data_line(body: str) -> dict | None:
@@ -230,6 +305,431 @@ def run_manual_account(req: dict):
         )
     print(json.dumps({"ok": True, "accounts": accounts}))
 
+def _resolve_cdn_url(doc: str | None, cdn_base: str = PPE_CDN) -> str | None:
+    if not doc:
+        return None
+    if doc.startswith("http://") or doc.startswith("https://"):
+        return doc
+    return f"{cdn_base}/{doc.lstrip('/')}"
+
+
+def _is_non_subs(page_res) -> bool:
+    return "/non-subs" in str(page_res.url)
+
+
+def _is_auth_redirect(page_res) -> bool:
+    return "/auth/login" in str(page_res.url) or page_res.status_code in (401, 403)
+
+
+def _ppe_error(r, parsed: dict | None, fallback: str) -> str:
+    if _is_auth_redirect(r):
+        return f"status 401: session expired or unauthorized on {PPE_BASE}"
+    if parsed is None:
+        for line in r.text.split("\n"):
+            idx = line.find(":E{")
+            if idx != -1 and idx <= 4:
+                try:
+                    err_obj = json.loads(line[idx + 2 :])
+                    if isinstance(err_obj, dict) and err_obj.get("message"):
+                        return str(err_obj["message"])
+                except json.JSONDecodeError:
+                    pass
+        return f"unexpected response (status {r.status_code})"
+    data = parsed.get("data")
+    if isinstance(data, dict):
+        msg = data.get("message") or data.get("errors")
+        if isinstance(msg, str) and msg:
+            if data.get("status") in (401, 403) or "unauthorized" in msg.lower():
+                return f"status 401: {msg}"
+            return msg
+    err = parsed.get("errors")
+    if isinstance(err, str) and err:
+        return err
+    return fallback
+
+
+def _normalize_similarity_item(row: dict, cdn_base: str = PPE_CDN) -> dict:
+    doc = row.get("fileDocument") or row.get("finalDocument")
+    return {
+        "id": row.get("id") or row.get("_id"),
+        "historyId": row.get("historyId"),
+        "fileName": row.get("fileName") or row.get("documentName") or "document",
+        "plagiarismPercentage": row.get("plagiarismPercentage") or 0,
+        "status": row.get("status") or "processing",
+        "createdAt": row.get("createdAt"),
+        "downloadUrl": _resolve_cdn_url(doc, cdn_base),
+        "rawPath": doc,
+    }
+
+
+def _ppe_session(access_token: str) -> "requests.Session":
+    session = requests.Session(impersonate=UA_IMPERSONATE)
+    session.cookies.set("accessToken", access_token, domain=".premiumportal.id")
+    return session
+
+
+def _doc_content_type(file_name: str) -> str:
+    ext = os.path.splitext(file_name)[1].lower()
+    return {
+        ".pdf": "application/pdf",
+        ".doc": "application/msword",
+        ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".ppt": "application/vnd.ms-powerpoint",
+        ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    }.get(ext, "application/octet-stream")
+
+
+def _turnitinsai_status(session: "requests.Session", page: int, limit: int) -> dict:
+    path = "/turnitinsai"
+    actions, page_res = find_actions_on(
+        session,
+        BASE,
+        path,
+        ["isTurnitinAIActive", "getTurnitinsAIUserQuota", "getTurnitinsAIDocuments"],
+    )
+    if _is_auth_redirect(page_res):
+        return {"ok": False, "error": "status 401: session expired"}
+    quota_hash = actions.get("getTurnitinsAIUserQuota")
+    docs_hash = actions.get("getTurnitinsAIDocuments")
+    if not quota_hash or not docs_hash:
+        return {"ok": False, "error": "This account has no active PPE subscription and /turnitinsai actions were not found"}
+    r_q = call_action_on(session, BASE, path, quota_hash, [])
+    p_q = extract_data_line(r_q.text)
+    if not p_q or not p_q.get("success"):
+        return {"ok": False, "error": _ppe_error(r_q, p_q, "failed to load Turnitins.ai quota")}
+    r_d = call_action_on(session, BASE, path, docs_hash, [page, limit])
+    p_d = extract_data_line(r_d.text)
+    if not p_d or not p_d.get("success"):
+        return {"ok": False, "error": _ppe_error(r_d, p_d, "failed to load Turnitins.ai documents")}
+    points = (p_q.get("data") or {}).get("data")
+    docs_payload = p_d.get("data") or {}
+    raw_items = docs_payload.get("data") or []
+    pagination = docs_payload.get("pagination") or {}
+    return {
+        "ok": True,
+        "engine": "turnitinsai",
+        "points": int(points) if points is not None else 0,
+        "items": [_normalize_similarity_item(r, PP_CDN) for r in raw_items if isinstance(r, dict)],
+        "pagination": {
+            "page": int(pagination.get("page") or page),
+            "limit": int(pagination.get("limit") or limit),
+            "total": int(pagination.get("total") or len(raw_items)),
+            "totalPages": int(pagination.get("totalPage") or pagination.get("totalPages") or 1),
+        },
+    }
+
+
+def _turnitinsai_submit(
+    session: "requests.Session",
+    file_path: str,
+    file_name: str,
+    mode: str,
+    include_quotes: bool,
+    include_bib: bool,
+    include_logo: bool,
+) -> dict:
+    path = "/turnitinsai"
+    actions, page_res = find_actions_on(session, BASE, path, ["submitTurnitinsAI"])
+    if _is_auth_redirect(page_res):
+        return {"ok": False, "error": "status 401: session expired"}
+    sub_hash = actions.get("submitTurnitinsAI")
+    if not sub_hash:
+        return {"ok": False, "error": "submitTurnitinsAI not found (site markup changed?)"}
+    with open(file_path, "rb") as f:
+        raw = f.read()
+    r = call_form_action_on(
+        session,
+        BASE,
+        path,
+        sub_hash,
+        [
+            ("1_includeQuotes", "1" if include_quotes else "0"),
+            # Nama field di backend memang typo "includeBilbiograpy".
+            ("1_includeBilbiograpy", "1" if include_bib else "0"),
+            ("1_includeLogo", "1" if include_logo else "0"),
+            ("1_mode", mode),
+        ],
+        ("1_submittedDocument", file_name, _doc_content_type(file_name), raw),
+    )
+    parsed = extract_data_line(r.text)
+    if not parsed or not parsed.get("success"):
+        return {"ok": False, "error": _ppe_error(r, parsed, "failed to submit document to Turnitins.ai")}
+    data = ((parsed.get("data") or {}).get("data")) or {}
+    if not isinstance(data, dict):
+        data = {}
+    return {"ok": True, "engine": "turnitinsai", "id": data.get("_id") or data.get("id"), "historyId": None}
+
+def run_similarity_status(req: dict):
+    access_token = req.get("accessToken")
+    if not access_token:
+        print(json.dumps({"ok": False, "error": "accessToken is required"}))
+        return
+    page = max(1, int(req.get("page") or 1))
+    limit = min(50, max(1, int(req.get("limit") or 7)))
+    engine = req.get("engine")
+    path = "/dashboard/similarity-checker"
+    session = _ppe_session(access_token)
+    try:
+        if engine == "turnitinsai":
+            print(json.dumps(_turnitinsai_status(session, page, limit)))
+            return
+        actions, page_res = find_actions_on(
+            session,
+            PPE_BASE,
+            path,
+            ["getSimilarityPointsAction", "listSimilarityHistoryAction"],
+        )
+        if _is_auth_redirect(page_res):
+            print(json.dumps({"ok": False, "error": "status 401: session expired"}))
+            return
+        if _is_non_subs(page_res):
+            print(json.dumps(_turnitinsai_status(session, page, limit)))
+            return
+        pts_hash = actions.get("getSimilarityPointsAction")
+        hist_hash = actions.get("listSimilarityHistoryAction")
+        if not pts_hash or not hist_hash:
+            print(json.dumps({"ok": False, "error": "similarity actions not found (site markup changed?)"}))
+            return
+        r_pts = call_action_on(session, PPE_BASE, path, pts_hash, [])
+        p_pts = extract_data_line(r_pts.text)
+        if not p_pts or not p_pts.get("success"):
+            print(json.dumps({"ok": False, "error": _ppe_error(r_pts, p_pts, "failed to load similarity points")}))
+            return
+        r_hist = call_action_on(session, PPE_BASE, path, hist_hash, [{"page": page, "limit": limit}])
+        p_hist = extract_data_line(r_hist.text)
+        if not p_hist or not p_hist.get("success"):
+            print(json.dumps({"ok": False, "error": _ppe_error(r_hist, p_hist, "failed to load similarity history")}))
+            return
+        points = (((p_pts.get("data") or {}).get("data")) or {}).get("point")
+        hist_payload = p_hist.get("data") or {}
+        raw_items = hist_payload.get("data") or []
+        pagination = hist_payload.get("pagination") or {}
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "engine": "ppe",
+                    "points": int(points) if points is not None else 0,
+                    "items": [_normalize_similarity_item(r, PPE_CDN) for r in raw_items if isinstance(r, dict)],
+                    "pagination": {
+                        "page": int(pagination.get("page") or page),
+                        "limit": int(pagination.get("limit") or limit),
+                        "total": int(pagination.get("total") or len(raw_items)),
+                        "totalPages": int(pagination.get("totalPages") or 1),
+                    },
+                }
+            )
+        )
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+
+
+def run_similarity_submit(req: dict):
+    access_token = req.get("accessToken")
+    file_path = req.get("filePath")
+    file_name = req.get("fileName") or "document.pdf"
+    mode = req.get("checkMode") if req.get("checkMode") in ("regular", "advanced") else "regular"
+    include_quotes = bool(req.get("includeQuotes", True))
+    include_bib = bool(req.get("includeBibliography", False))
+    include_logo = bool(req.get("includeLogo", True))
+    engine = req.get("engine")
+    if not access_token or not file_path or not os.path.isfile(file_path):
+        print(json.dumps({"ok": False, "error": "accessToken and valid filePath are required"}))
+        return
+    ext = os.path.splitext(file_name)[1].lower()
+    path = "/dashboard/similarity-checker"
+    session = _ppe_session(access_token)
+    try:
+        if engine == "turnitinsai" or ext in (".doc", ".ppt", ".pptx"):
+            print(json.dumps(_turnitinsai_submit(session, file_path, file_name, mode, include_quotes, include_bib, include_logo)))
+            return
+        actions, page_res = find_actions_on(session, PPE_BASE, path, ["createSimilarityAction"])
+        if _is_auth_redirect(page_res):
+            print(json.dumps({"ok": False, "error": "status 401: session expired"}))
+            return
+        if _is_non_subs(page_res):
+            print(json.dumps(_turnitinsai_submit(session, file_path, file_name, mode, include_quotes, include_bib, include_logo)))
+            return
+        create_hash = actions.get("createSimilarityAction")
+        if not create_hash:
+            print(json.dumps({"ok": False, "error": "createSimilarityAction not found (site markup changed?)"}))
+            return
+        with open(file_path, "rb") as f:
+            raw = f.read()
+        r = call_form_action_on(
+            session,
+            PPE_BASE,
+            path,
+            create_hash,
+            [
+                ("1_mode", mode),
+                ("1_includeLogo", "true" if include_logo else "false"),
+                ("1_includeQuotes", "true" if include_quotes else "false"),
+                # Nama field di backend ppe memang typo "includeBilbiograpy".
+                ("1_includeBilbiograpy", "true" if include_bib else "false"),
+            ],
+            ("1_file", file_name, _doc_content_type(file_name), raw),
+        )
+        parsed = extract_data_line(r.text)
+        if not parsed or not parsed.get("success"):
+            print(json.dumps({"ok": False, "error": _ppe_error(r, parsed, "failed to submit document")}))
+            return
+        data = ((parsed.get("data") or {}).get("data")) or {}
+        print(json.dumps({"ok": True, "engine": "ppe", "id": data.get("id"), "historyId": data.get("historyId")}))
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+
+def run_similarity_progress(req: dict):
+    access_token = req.get("accessToken")
+    check_id = req.get("id")
+    engine = req.get("engine")
+    if not access_token or not check_id:
+        print(json.dumps({"ok": False, "error": "accessToken and id are required"}))
+        return
+    path = "/dashboard/similarity-checker"
+    session = _ppe_session(access_token)
+    try:
+        if engine == "turnitinsai":
+            st = _turnitinsai_status(session, 1, 10)
+            if not st.get("ok"):
+                print(json.dumps(st))
+                return
+            match = next((it for it in st.get("items", []) if it.get("id") == check_id), None)
+            if not match:
+                print(json.dumps({"ok": True, "engine": "turnitinsai", "id": check_id, "status": "processing", "progress": 25, "plagiarismPercentage": 0, "downloadUrl": None}))
+                return
+            status = match.get("status") or "processing"
+            prog = 100 if status == "reviewed" else (0 if status == "failed" else 50)
+            print(json.dumps({
+                "ok": True,
+                "engine": "turnitinsai",
+                "id": check_id,
+                "status": status,
+                "progress": prog,
+                "plagiarismPercentage": match.get("plagiarismPercentage") or 0,
+                "downloadUrl": match.get("downloadUrl"),
+            }))
+            return
+        actions, page_res = find_actions_on(session, PPE_BASE, path, ["getSimilarityProgressAction"])
+        if _is_auth_redirect(page_res):
+            print(json.dumps({"ok": False, "error": "status 401: session expired"}))
+            return
+        if _is_non_subs(page_res):
+            req["engine"] = "turnitinsai"
+            run_similarity_progress(req)
+            return
+        prog_hash = actions.get("getSimilarityProgressAction")
+        if not prog_hash:
+            print(json.dumps({"ok": False, "error": "getSimilarityProgressAction not found"}))
+            return
+        r = call_action_on(session, PPE_BASE, path, prog_hash, [check_id])
+        parsed = extract_data_line(r.text)
+        if not parsed or not parsed.get("success"):
+            print(json.dumps({"ok": False, "error": _ppe_error(r, parsed, "failed to load progress")}))
+            return
+        data = ((parsed.get("data") or {}).get("data")) or {}
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "engine": "ppe",
+                    "id": check_id,
+                    "status": data.get("status") or "processing",
+                    "progress": int(data.get("proses") or 0),
+                    "plagiarismPercentage": data.get("plagiarismPercentage") or 0,
+                    "downloadUrl": _resolve_cdn_url(data.get("fileDocument"), PPE_CDN),
+                }
+            )
+        )
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+
+def run_similarity_all(req: dict):
+    """Ambil SEMUA riwayat + URL CDN (PPE dan Turnitins.ai) lintas halaman untuk 1 akun."""
+    access_token = req.get("accessToken")
+    if not access_token:
+        print(json.dumps({"ok": False, "error": "accessToken is required"}))
+        return
+    session = _ppe_session(access_token)
+    items: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    ppe_points: int | None = None
+    turnitinsai_points: int | None = None
+    try:
+        # 1. PPE (/dashboard/similarity-checker)
+        ppe_path = "/dashboard/similarity-checker"
+        acts, ppe_res = find_actions_on(
+            session,
+            PPE_BASE,
+            ppe_path,
+            ["getSimilarityPointsAction", "listSimilarityHistoryAction", "getSimilarityDetailAction"],
+        )
+        if _is_auth_redirect(ppe_res):
+            print(json.dumps({"ok": False, "error": "status 401: session expired"}))
+            return
+        if not _is_non_subs(ppe_res):
+            pts_h = acts.get("getSimilarityPointsAction")
+            hist_h = acts.get("listSimilarityHistoryAction")
+            det_h = acts.get("getSimilarityDetailAction")
+            if pts_h:
+                p_pts = extract_data_line(call_action_on(session, PPE_BASE, ppe_path, pts_h, []).text)
+                if p_pts and p_pts.get("success"):
+                    pt = (((p_pts.get("data") or {}).get("data")) or {}).get("point")
+                    if pt is not None:
+                        ppe_points = int(pt)
+            if hist_h:
+                page = 1
+                total_pages = 1
+                while page <= total_pages and page <= 20:
+                    p_h = extract_data_line(
+                        call_action_on(session, PPE_BASE, ppe_path, hist_h, [{"page": page, "limit": 50}]).text
+                    )
+                    if not p_h or not p_h.get("success"):
+                        break
+                    hp = p_h.get("data") or {}
+                    total_pages = int((hp.get("pagination") or {}).get("totalPages") or 1)
+                    for row in hp.get("data") or []:
+                        if not isinstance(row, dict):
+                            continue
+                        norm = _normalize_similarity_item(row, PPE_CDN)
+                        if norm["status"] == "reviewed" and not norm["downloadUrl"] and det_h and norm["id"]:
+                            p_d = extract_data_line(call_action_on(session, PPE_BASE, ppe_path, det_h, [norm["id"]]).text)
+                            det_rows = ((p_d or {}).get("data") or {}).get("data") or []
+                            if isinstance(det_rows, list) and det_rows and isinstance(det_rows[0], dict):
+                                fdoc = det_rows[0].get("finalDocument")
+                                if fdoc:
+                                    norm["rawPath"] = fdoc
+                                    norm["downloadUrl"] = _resolve_cdn_url(fdoc, PPE_CDN)
+                        key = ("ppe", str(norm.get("id") or ""))
+                        if key not in seen:
+                            seen.add(key)
+                            items.append({"engine": "ppe", **norm})
+                    page += 1
+
+        # 2. Main portal (/turnitinsai)
+        t_page = 1
+        t_pages = 1
+        while t_page <= t_pages and t_page <= 20:
+            st = _turnitinsai_status(session, t_page, 50)
+            if not st.get("ok"):
+                if "status 401" in str(st.get("error") or ""):
+                    print(json.dumps(st))
+                    return
+                break
+            if turnitinsai_points is None:
+                turnitinsai_points = int(st.get("points") or 0)
+            t_pages = int((st.get("pagination") or {}).get("totalPages") or 1)
+            for row in st.get("items") or []:
+                key = ("turnitinsai", str(row.get("id") or ""))
+                if key not in seen:
+                    seen.add(key)
+                    items.append({"engine": "turnitinsai", **row})
+            t_page += 1
+
+        print(json.dumps({"ok": True, "ppePoints": ppe_points, "turnitinsaiPoints": turnitinsai_points, "items": items}))
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+
 
 def main():
     raw = sys.stdin.read()
@@ -245,7 +745,18 @@ def main():
     if req.get("mode") == "manual-account":
         run_manual_account(req)
         return
-
+    if req.get("mode") == "similarity-status":
+        run_similarity_status(req)
+        return
+    if req.get("mode") == "similarity-submit":
+        run_similarity_submit(req)
+        return
+    if req.get("mode") == "similarity-progress":
+        run_similarity_progress(req)
+        return
+    if req.get("mode") == "similarity-all":
+        run_similarity_all(req)
+        return
     email = req.get("email")
     password = req.get("password")
     access_token = req.get("accessToken")
