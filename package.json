@@ -16,7 +16,8 @@
     "build": "npm run build:server && npm run build:ui",
     "start:web": "node dist/server/server.js",
     "start:worker": "node dist/server/worker.js",
-    "setup:python": "pip install -r requirements.txt"
+    "setup:python": "pip install -r requirements.txt",
+    "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.5",
