@@ -241,6 +241,15 @@ assert pc._normalize_similarity_item({"_id": "1", "documentName": "tes.pdf", "st
 assert pc.extract_data_line('0:{"a":"b"}\\n1:{"success":true,"data":{"point":3}}')["data"]["point"] == 3
 flight = '2:T18,https://example.com/file1:{"success":true,"data":{"url":"$2"}}'
 assert pc.extract_data_line(flight)["data"]["url"] == "https://example.com/file"
+hdrs = pc._presign_put_headers("https://r2.example/obj?X-Amz-SignedHeaders=host&x-amz-acl=public-read", {"Content-Type": "image/png", "x-amz-acl": "public-read"})
+assert hdrs == {"Content-Type": "image/png"}
+hdrs2 = pc._presign_put_headers("https://r2.example/obj?X-Amz-SignedHeaders=host%3Bx-amz-acl", {"Content-Type": "image/png", "x-amz-acl": "public-read"})
+assert hdrs2 == {"Content-Type": "image/png", "x-amz-acl": "public-read"}
+class FakeRes:
+    url = "https://ppe.premiumportal.id/dashboard/presentation"
+    status_code = 303
+    headers = {"x-action-redirect": "/auth/login"}
+assert pc._is_auth_redirect(FakeRes()) is True
 body, ctype = pc._build_multipart_action([("1_mode", "regular"), ("1_includeQuotes", "true")], ("1_file", 'bad"name\\n.pdf', "application/pdf", b"%PDF-1.4"))
 assert ctype.startswith("multipart/form-data; boundary=")
 text = body.decode("utf-8")

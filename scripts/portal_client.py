@@ -69,7 +69,7 @@ import json
 import re
 import os
 import uuid
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
 from curl_cffi import requests
 BASE = "https://premiumportal.id"
@@ -342,12 +342,15 @@ def _resolve_cdn_url(doc: str | None, cdn_base: str = PPE_CDN) -> str | None:
 
 
 def _is_non_subs(page_res) -> bool:
-    return "/non-subs" in str(page_res.url)
+    hdrs = getattr(page_res, "headers", None) or {}
+    loc = str(hdrs.get("location") or "") + " " + str(hdrs.get("x-action-redirect") or "")
+    return "/non-subs" in str(page_res.url) or "/non-subs" in loc
 
 
 def _is_auth_redirect(page_res) -> bool:
-    return "/auth/login" in str(page_res.url) or page_res.status_code in (401, 403)
-
+    hdrs = getattr(page_res, "headers", None) or {}
+    loc = str(hdrs.get("location") or "") + " " + str(hdrs.get("x-action-redirect") or "")
+    return "/auth/login" in str(page_res.url) or "/auth/login" in loc or page_res.status_code in (401, 403)
 
 def _ppe_error(r, parsed: dict | None, fallback: str) -> str:
     if _is_auth_redirect(r):
@@ -856,6 +859,21 @@ def run_cdn_list(req: dict):
         print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
 
 
+def _presign_put_headers(upload_url: str, raw_headers: dict | None) -> dict[str, str]:
+    """Hapus header x-amz-* yang tidak ikut ditandatangani di X-Amz-SignedHeaders agar R2 tidak 403."""
+    signed = {
+        h.strip().lower()
+        for h in parse_qs(urlparse(upload_url).query).get("X-Amz-SignedHeaders", [""])[0].split(";")
+        if h.strip()
+    }
+    out: dict[str, str] = {}
+    for k, v in (raw_headers or {}).items():
+        lk = str(k).lower()
+        if lk.startswith("x-amz-") and lk not in signed:
+            continue
+        out[str(k)] = str(v)
+    return out
+
 def run_cdn_upload(req: dict):
     access_token = req.get("accessToken")
     file_path = req.get("filePath")
@@ -895,15 +913,17 @@ def run_cdn_upload(req: dict):
         pre_data = ((p_pre.get("data") or {}).get("data")) or {}
         upload_url = pre_data.get("uploadUrl")
         method = pre_data.get("method") or "PUT"
-        headers = pre_data.get("headers") or {}
+        headers = _presign_put_headers(upload_url, pre_data.get("headers") or {})
         key = pre_data.get("key")
         public_id = (pre_data.get("upload") or {}).get("id")
         if not upload_url or not key or not public_id:
             print(json.dumps({"ok": False, "error": "incomplete presign response"}))
             return
-        r_put = session.request(method, upload_url, headers=headers, data=raw, timeout=180)
+        r_put = requests.request(method, upload_url, headers=headers, data=raw, timeout=180)
         if r_put.status_code < 200 or r_put.status_code >= 300:
-            print(json.dumps({"ok": False, "error": f"R2 storage upload failed (status {r_put.status_code})"}))
+            msg_m = re.search(r"<Message>([^<]+)</Message>", r_put.text or "")
+            detail = f": {msg_m.group(1)}" if msg_m else ""
+            print(json.dumps({"ok": False, "error": f"R2 storage upload failed (status {r_put.status_code}{detail})"}))
             return
         r_comp = call_action_on(session, PPE_BASE, path, comp_h, [{"publicId": public_id, "key": key}])
         p_comp = extract_data_line(r_comp.text)
