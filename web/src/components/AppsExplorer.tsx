@@ -1,13 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ChevronLeft, Copy, Download, ExternalLink, Eye, EyeOff, RefreshCw, Search } from "lucide-react";
-import { api, type AppDto, type CredsDto, type ItemDto, type ListAccountDto } from "@/lib/api";
+import { Switch } from "@/components/ui/switch";
+import { Progress } from "@/components/ui/progress";
+import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Eye, EyeOff, FileText, RefreshCw, Search, Upload } from "lucide-react";
+import { api, type AppDto, type CredsDto, type ItemDto, type ListAccountDto, type TurnitinItemDto, type TurnitinStatusDto } from "@/lib/api";
 import { plural } from "@/lib/utils";
 import { AppIcon } from "@/components/AppIcon";
+import { useIsAdmin } from "@/lib/me";
 import { toast } from "@/lib/toast";
 
 function timeAgo(ts: number | null) {
@@ -30,14 +33,16 @@ const TARGET_LABEL: Record<string, string> = {
 const isManualAccountApp = (app: AppDto | null) =>
   !!app && app.targetType === "link" && !!app.url && /\/manual-account\//i.test(app.url);
 
+/** Turnitin / Similarity Checker dijalankan via portal PPE (ppe.premiumportal.id), bukan kredensial/cookie. */
+const isTurnitinApp = (app: AppDto | null) =>
+  !!app && (/turnitin/i.test(app.name) || /\/turnitins?ai\b|\/turnitin\b/i.test(app.url ?? ""));
+
 /**
  * App "link" yang punya item katalog ternyata juga menyimpan kredensial per
  * item lewat /items/creds/single/{itemId} (Gemini AI, Vision+, Dracindo,
- * Envato-Elements, IconScout, Magnific, Vecteezy, Komik Klasik, Turnitins.ai).
- * Bedanya dengan manual-account: halaman manual-account cuma mengembalikan
- * beberapa akun yang di-assign, endpoint per item mengembalikan SEMUA slot.
+ * Envato-Elements, IconScout, Magnific, Vecteezy, Komik Klasik).
  */
-const isLinkCredsApp = (app: AppDto | null) => !!app && app.targetType === "link" && app.itemCount > 0;
+const isLinkCredsApp = (app: AppDto | null) => !!app && app.targetType === "link" && app.itemCount > 0 && !isTurnitinApp(app);
 
 /** App yang kredensialnya diambil PER ITEM lewat /items/creds/single/{itemId}. */
 const isPerItemCredsApp = (app: AppDto | null) =>
@@ -50,10 +55,11 @@ const isAccountListApp = (app: AppDto | null) => !!app && app.targetType === "li
 const showsCreds = (app: AppDto | null) => isPerItemCredsApp(app) || isAccountListApp(app);
 
 const targetLabel = (app: AppDto) =>
-  isPerItemCredsApp(app) && app.targetType === "link"
-    ? "Account credentials (Get available)"
-    : (TARGET_LABEL[app.targetType ?? ""] ?? app.targetType ?? "?");
-
+  isTurnitinApp(app)
+    ? "Similarity checker"
+    : isPerItemCredsApp(app) && app.targetType === "link"
+      ? "Account credentials (Get available)"
+      : (TARGET_LABEL[app.targetType ?? ""] ?? app.targetType ?? "?");
 /** Baris username/password untuk 1 item "autofill" -- disembunyikan sampai diklik. */
 function CredsRow({ creds }: { creds: CredsDto }) {
   const [shown, setShown] = useState(false);
@@ -90,6 +96,312 @@ function CredsRow({ creds }: { creds: CredsDto }) {
         <a href={creds.url} target="_blank" rel="noreferrer" className="truncate text-xs text-brand underline-offset-2 hover:underline">
           {creds.url}
         </a>
+      )}
+    </div>
+  );
+}
+
+const TURNITIN_MAX_BYTES = 20 * 1024 * 1024;
+
+function TurnitinPanel({ accountId }: { accountId: string }) {
+  const isAdmin = useIsAdmin();
+  const [page, setPage] = useState(1);
+  const [status, setStatus] = useState<TurnitinStatusDto | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [mode, setMode] = useState<"regular" | "advanced">("regular");
+  const [includeQuotes, setIncludeQuotes] = useState(true);
+  const [includeBibliography, setIncludeBibliography] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [activeCheck, setActiveCheck] = useState<{
+    id: string;
+    fileName: string;
+    progress: number;
+    status: string;
+    plagiarismPercentage?: number;
+    downloadUrl?: string | null;
+  } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const load = useCallback(async (targetPage: number) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.turnitinStatus(accountId, targetPage, 7);
+      setStatus(res);
+      const running = res.items.find((it) => it.status === "processing" || it.status === "queued");
+      if (running) {
+        setActiveCheck((prev) =>
+          prev && prev.id === running.id ? prev : { id: running.id, fileName: running.fileName, progress: 0, status: running.status },
+        );
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }, [accountId]);
+
+  useEffect(() => {
+    setPage(1);
+    setActiveCheck(null);
+    void load(1);
+  }, [accountId, load]);
+
+  useEffect(() => {
+    if (!activeCheck || activeCheck.status === "reviewed" || activeCheck.status === "success" || activeCheck.status === "failed") return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const p = await api.turnitinProgress(accountId, activeCheck.id, status?.engine);
+        if (cancelled) return;
+        if (p.status === "reviewed" || p.status === "success") {
+          toast.success("Similarity check finished", `${p.plagiarismPercentage}% similarity`);
+          setActiveCheck((cur) =>
+            cur && cur.id === p.id
+              ? { ...cur, status: p.status, progress: 100, plagiarismPercentage: p.plagiarismPercentage, downloadUrl: p.downloadUrl }
+              : null,
+          );
+          void load(page);
+          return;
+        }
+        if (p.status === "failed") {
+          toast.error("Similarity check failed", "Could not process document");
+          setActiveCheck((cur) => (cur && cur.id === p.id ? { ...cur, status: "failed", progress: 0 } : null));
+          void load(page);
+          return;
+        }
+        setActiveCheck((cur) => (cur && cur.id === p.id ? { ...cur, progress: p.progress, status: p.status } : cur));
+      } catch {
+        // abaikan gangguan polling sementara, timer berikutnya akan mencoba lagi
+      }
+    };
+    const timer = window.setInterval(() => void poll(), 2500);
+    void poll();
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [accountId, activeCheck?.id, activeCheck?.status, load, page, status?.engine]);
+
+  const engine = status?.engine ?? "ppe";
+  const acceptExts = engine === "turnitinsai" ? ".pdf,.doc,.docx,.ppt,.pptx" : ".pdf,.docx";
+
+  function pickFile(f: File | undefined) {
+    if (!f) return;
+    const lower = f.name.toLowerCase();
+    const allowed = engine === "turnitinsai" ? [".pdf", ".doc", ".docx", ".ppt", ".pptx"] : [".pdf", ".docx"];
+    if (!allowed.some((ext) => lower.endsWith(ext))) {
+      toast.error("Unsupported file format", `Use ${allowed.join(", ")}`);
+      return;
+    }
+    if (f.size === 0 || f.size > TURNITIN_MAX_BYTES) {
+      toast.error("Invalid file size", "Maximum file size is 20 MB");
+      return;
+    }
+    setFile(f);
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!file || submitting) return;
+    const cost = mode === "advanced" ? 2 : 1;
+    if (status && status.points < cost) {
+      toast.error("Insufficient points", `Need ${plural(cost, "point")}, ${status.points} remaining`);
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await api.turnitinSubmit(accountId, file, { mode, includeQuotes, includeBibliography, engine });
+      toast.success("Document submitted", file.name);
+      if (res.id) setActiveCheck({ id: res.id, fileName: file.name, progress: 0, status: "processing" });
+      setFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      await load(1);
+      setPage(1);
+    } catch (err) {
+      toast.error("Submission failed", (err as Error).message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const items: TurnitinItemDto[] = status?.items ?? [];
+  const totalPages = status?.pagination.totalPages ?? 1;
+  const portalUrl =
+    engine === "turnitinsai"
+      ? "https://premiumportal.id/turnitinsai"
+      : "https://ppe.premiumportal.id/dashboard/similarity-checker";
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-secondary/40 px-3.5 py-2.5">
+        <div className="flex items-center gap-2 text-sm">
+          <span className="font-medium">Monthly quota:</span>
+          {status ? (
+            <>
+              <Badge variant={status.points > 0 ? "success" : "secondary"}>{plural(status.points, "point")}</Badge>
+              <Badge variant="outline">{engine === "turnitinsai" ? "Turnitins.ai" : "PPE"}</Badge>
+            </>
+          ) : (
+            <Skeleton className="h-5 w-16" />
+          )}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <Button size="sm" variant="ghost" onClick={() => window.open(portalUrl, "_blank")}>
+            <ExternalLink className="size-3.5" />
+            {engine === "turnitinsai" ? "Open Turnitins.ai" : "Open PPE"}
+          </Button>
+          <Button size="sm" variant="outline" disabled={loading} onClick={() => void load(page)}>
+            <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
+        </div>
+      </div>
+
+      {error && (
+        <p className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          {error}
+        </p>
+      )}
+
+      {activeCheck && (
+        <div className="flex flex-col gap-2 rounded-xl border border-primary/40 bg-primary/5 p-3">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="truncate font-medium">
+              {activeCheck.status === "reviewed" || activeCheck.status === "success"
+                ? `${activeCheck.fileName} · ${activeCheck.plagiarismPercentage ?? 0}% similarity`
+                : activeCheck.status === "failed"
+                  ? `${activeCheck.fileName} · Failed`
+                  : `Processing ${activeCheck.fileName}`}
+            </span>
+            <span className="tabular-nums text-muted-foreground">{activeCheck.progress}%</span>
+          </div>
+          {activeCheck.status === "reviewed" || activeCheck.status === "success" ? (
+            <div className="flex items-center gap-2">
+              {activeCheck.downloadUrl && (
+                <Button size="sm" variant="outline" onClick={() => window.open(activeCheck.downloadUrl!, "_blank")}>
+                  <Download className="size-3.5" />
+                  Download report
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" onClick={() => setActiveCheck(null)}>
+                Dismiss
+              </Button>
+            </div>
+          ) : activeCheck.status === "failed" ? (
+            <Button size="sm" variant="ghost" className="w-fit" onClick={() => setActiveCheck(null)}>
+              Dismiss
+            </Button>
+          ) : (
+            <Progress value={activeCheck.progress} />
+          )}
+        </div>
+      )}
+
+      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-3 rounded-xl border border-border p-3.5">
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => setMode("regular")}
+            className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors ${mode === "regular" ? "border-primary bg-primary/10 font-medium" : "border-border hover:bg-accent"}`}
+          >
+            <div>Regular (1 point)</div>
+            <div className="text-[11px] text-muted-foreground">Up to 5,000 words</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode("advanced")}
+            className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors ${mode === "advanced" ? "border-primary bg-primary/10 font-medium" : "border-border hover:bg-accent"}`}
+          >
+            <div>Advanced (2 points)</div>
+            <div className="text-[11px] text-muted-foreground">Up to 10,000 words</div>
+          </button>
+        </div>
+
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-xs">
+            <span>Include quotes</span>
+            <Switch checked={includeQuotes} onCheckedChange={setIncludeQuotes} />
+          </label>
+          <label className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-xs">
+            <span>Include bibliography</span>
+            <Switch checked={includeBibliography} onCheckedChange={setIncludeBibliography} />
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-border px-3 py-2.5">
+          <div className="flex min-w-0 items-center gap-2 text-xs">
+            <FileText className="size-4 shrink-0 text-muted-foreground" />
+            <span className="truncate">{file ? `${file.name} (${(file.size / 1024).toFixed(0)} KB)` : `Select ${acceptExts.replaceAll(",", ", ")} (max 20 MB)`}</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={acceptExts}
+              className="hidden"
+              onChange={(e) => pickFile(e.target.files?.[0])}
+            />
+            <Button type="button" size="sm" variant="outline" onClick={() => fileInputRef.current?.click()}>
+              <Upload className="size-3.5" />
+              Choose file
+            </Button>
+            <Button type="submit" size="sm" disabled={!file || submitting}>
+              {submitting ? "Uploading…" : `Check (${mode === "advanced" ? 2 : 1} pt)`}
+            </Button>
+          </div>
+        </div>
+      </form>
+
+      {isAdmin ? (
+        <div className="flex flex-col gap-2">
+          <div className="text-xs font-medium text-muted-foreground">Recent checks (Admin)</div>
+          {loading && !status ? (
+            <>
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+            </>
+          ) : items.length === 0 ? (
+            <p className="text-xs text-muted-foreground">No similarity checks yet.</p>
+          ) : (
+            <ul className="flex flex-col gap-1.5">
+              {items.map((it) => (
+                <li key={it.id} className="flex items-center justify-between gap-3 rounded-xl border border-border px-3 py-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="truncate font-medium">{it.fileName}</div>
+                    <div className="text-muted-foreground">
+                      {it.createdAt ? new Date(it.createdAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) : "-"}
+                      {" · "}
+                      {it.status === "reviewed" ? `${it.plagiarismPercentage}% similarity` : it.status}
+                    </div>
+                  </div>
+                  {it.status === "reviewed" && it.downloadUrl ? (
+                    <Button size="sm" variant="outline" onClick={() => window.open(it.downloadUrl!, "_blank")}>
+                      <Download className="size-3.5" />
+                      Report
+                    </Button>
+                  ) : (
+                    <Badge variant={it.status === "failed" ? "destructive" : "secondary"}>{it.status}</Badge>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {totalPages > 1 && (
+            <div className="flex items-center justify-between pt-1 text-xs text-muted-foreground">
+              <Button size="sm" variant="outline" disabled={page <= 1 || loading} onClick={() => { const next = page - 1; setPage(next); void load(next); }}>
+                <ChevronLeft className="size-3.5" /> Previous
+              </Button>
+              <span>Page {page} of {totalPages}</span>
+              <Button size="sm" variant="outline" disabled={page >= totalPages || loading} onClick={() => { const next = page + 1; setPage(next); void load(next); }}>
+                Next <ChevronRight className="size-3.5" />
+              </Button>
+            </div>
+          )}
+        </div>
+      ) : (
+        <p className="text-xs text-muted-foreground">Upload history and CDN files are restricted to admins.</p>
       )}
     </div>
   );
@@ -245,26 +557,29 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
           )}
         </CardTitle>
         <CardDescription>
-          {selectedApp
-            ? isAccountListApp(selectedApp)
-              ? "Click \"Get accounts\" to fetch every account currently available for this app (manual, once per click)."
-              : isManualAccountApp(selectedApp)
-                ? "Click \"Get\" on any item to fetch that slot's username/password (manual, once per click -- every slot is fetched separately)."
-                : "Click \"Get\" to fetch this item's cookies or credentials (manual, once per click -- some apps have a daily limit set by the provider)."
-            : "The catalog syncs automatically on sign-in/refresh. Search to narrow it down."}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            className="pl-8"
-            placeholder={selectedApp ? "Search items/account slots…" : "Search apps (Netflix, ChatGPT, etc.)…"}
-            value={selectedApp ? itemSearch : appSearch}
-            onChange={(e) => (selectedApp ? setItemSearch(e.target.value) : setAppSearch(e.target.value))}
-          />
-        </div>
-
+           {selectedApp
+            ? isTurnitinApp(selectedApp)
+              ? "Check document similarity via Premium Portal Extended (uses monthly quota on this account)."
+              : isAccountListApp(selectedApp)
+                ? "Click \"Get accounts\" to fetch every account currently available for this app (manual, once per click)."
+                : isManualAccountApp(selectedApp)
+                  ? "Click \"Get\" on any item to fetch that slot's username/password (manual, once per click -- every slot is fetched separately)."
+                  : "Click \"Get\" to fetch this item's cookies or credentials (manual, once per click -- some apps have a daily limit set by the provider)."
+             : "The catalog syncs automatically on sign-in/refresh. Search to narrow it down."}
+         </CardDescription>
+       </CardHeader>
+       <CardContent className="flex flex-col gap-3">
+        {!isTurnitinApp(selectedApp) && (
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              className="pl-8"
+              placeholder={selectedApp ? "Search items/account slots…" : "Search apps (Netflix, ChatGPT, etc.)…"}
+              value={selectedApp ? itemSearch : appSearch}
+              onChange={(e) => (selectedApp ? setItemSearch(e.target.value) : setAppSearch(e.target.value))}
+            />
+          </div>
+        )}
         {!selectedApp && (
           <ul className="flex max-h-[28rem] flex-col gap-1.5 overflow-y-auto">
             {filteredApps === null && (
@@ -297,26 +612,28 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
                       <span>{plural(app.itemCount, "item")}</span>
                     </div>
                     {/* Layar sempit: badge di bawah nama supaya nama app tidak terpotong. */}
-                    <Badge
-                      variant={app.targetType === "cookies" || showsCreds(app) ? "success" : "secondary"}
-                      className="mt-1.5 max-w-full whitespace-normal text-left sm:hidden"
-                    >
-                      {targetLabel(app)}
-                    </Badge>
-                  </div>
-                  <Badge
-                    variant={app.targetType === "cookies" || showsCreds(app) ? "success" : "secondary"}
-                    className="hidden shrink-0 sm:inline-flex"
-                  >
-                    {targetLabel(app)}
-                  </Badge>
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
+                     <Badge
+                      variant={app.targetType === "cookies" || showsCreds(app) || isTurnitinApp(app) ? "success" : "secondary"}
+                       className="mt-1.5 max-w-full whitespace-normal text-left sm:hidden"
+                     >
+                       {targetLabel(app)}
+                     </Badge>
+                   </div>
+                   <Badge
+                    variant={app.targetType === "cookies" || showsCreds(app) || isTurnitinApp(app) ? "success" : "secondary"}
+                     className="hidden shrink-0 sm:inline-flex"
+                   >
+                     {targetLabel(app)}
+                   </Badge>
+                 </button>
+               </li>
+             ))}
+           </ul>
+         )}
+ 
+        {selectedApp && isTurnitinApp(selectedApp) && <TurnitinPanel accountId={accountId} />}
 
-        {selectedApp && (
+        {selectedApp && !isTurnitinApp(selectedApp) && (
           <div className="flex flex-col gap-2">
             {selectedApp.note && (
               <div

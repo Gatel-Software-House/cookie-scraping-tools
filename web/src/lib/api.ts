@@ -112,6 +112,56 @@ export interface ListAccountDto extends CredsDto {
   isActive: boolean;
 }
 
+export type TurnitinEngine = "ppe" | "turnitinsai";
+
+export interface TurnitinItemDto {
+  id: string;
+  historyId: string | null;
+  fileName: string;
+  plagiarismPercentage: number;
+  status: string;
+  createdAt: string | null;
+  downloadUrl: string | null;
+  rawPath?: string | null;
+}
+
+export interface TurnitinStatusDto {
+  ok: true;
+  engine: TurnitinEngine;
+  points: number;
+  items: TurnitinItemDto[];
+  pagination: { page: number; limit: number; total: number; totalPages: number };
+}
+
+export interface TurnitinProgressDto {
+  ok: true;
+  engine: TurnitinEngine;
+  id: string;
+  status: string;
+  progress: number;
+  plagiarismPercentage: number;
+  downloadUrl: string | null;
+}
+
+export interface TurnitinCdnItemDto extends TurnitinItemDto {
+  engine: TurnitinEngine;
+  accountId: string;
+  accountLabel: string;
+  cdnUrl: string | null;
+  uploadedBy: string | null;
+}
+
+export interface TurnitinCdnHistoryDto {
+  accounts: {
+    accountId: string;
+    accountLabel: string;
+    ppePoints: number | null;
+    turnitinsaiPoints: number | null;
+    error: string | null;
+  }[];
+  items: TurnitinCdnItemDto[];
+  localUploads: AccessLogDto[];
+}
 export interface RunDto {
   id: number;
   account_id: string;
@@ -162,7 +212,8 @@ export interface AccessLogDto {
     | "creds-get"
     | "creds-view"
     | "account-change"
-    | "backup";
+    | "backup"
+    | "turnitin-check";
   ok: number;
   ip: string;
   user_agent: string | null;
@@ -249,6 +300,40 @@ export const api = {
       method: "POST",
       body: "{}",
     }),
+  turnitinStatus: (accountId: string, page = 1, limit = 7, engine?: TurnitinEngine) =>
+    req<TurnitinStatusDto>(
+      `/api/accounts/${accountId}/turnitin/status?page=${page}&limit=${limit}${engine ? `&engine=${engine}` : ""}`,
+    ),
+  turnitinSubmit: async (
+    accountId: string,
+    file: File,
+    opts: { mode: "regular" | "advanced"; includeQuotes: boolean; includeBibliography: boolean; engine?: TurnitinEngine },
+  ): Promise<{ ok: true; engine: TurnitinEngine; id: string | null; historyId: string | null }> => {
+    const qs = new URLSearchParams({
+      fileName: file.name,
+      mode: opts.mode,
+      includeQuotes: opts.includeQuotes ? "1" : "0",
+      includeBibliography: opts.includeBibliography ? "1" : "0",
+      ...(opts.engine ? { engine: opts.engine } : {}),
+    });
+    const res = await fetch(`/api/accounts/${accountId}/turnitin/check?${qs}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+      credentials: "include",
+    });
+    if (!res.ok) {
+      if (res.status === 401) window.dispatchEvent(new Event("unauthorized"));
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error ?? `HTTP ${res.status}`);
+    }
+    return res.json();
+  },
+  turnitinProgress: (accountId: string, checkId: string, engine?: TurnitinEngine) =>
+    req<TurnitinProgressDto>(
+      `/api/accounts/${accountId}/turnitin/progress/${encodeURIComponent(checkId)}${engine ? `?engine=${engine}` : ""}`,
+    ),
+  turnitinCdnHistory: () => req<TurnitinCdnHistoryDto>("/api/turnitin/cdn-history"),
   refreshAccount: (accountId: string) =>
     req<{ ok: true; cookieCount: number }>(`/api/accounts/${accountId}/refresh`, { method: "POST", body: "{}" }),
   refreshAll: () => req<{ results: { id: string; ok: boolean; error?: string; cookieCount?: number }[] }>("/api/accounts/refresh-all", { method: "POST", body: "{}" }),
