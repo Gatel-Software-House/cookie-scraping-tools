@@ -48,7 +48,7 @@ pip install -r requirements.txt   # or: npm run setup:python
 cp .env.example .env
 nano .env
 #   - SECRET_KEY: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
-#   - ADMIN_PASSWORD: password of the dashboard "admin" account (not the source account password)
+#   - ADMIN_PASSWORD: password of the dashboard "pro" (admin) account (not the source account password)
 #   - ACCOUNT_1_EMAIL / ACCOUNT_1_PASSWORD, ACCOUNT_2_..., etc. — the accounts to use
 
 # 3. Build
@@ -241,12 +241,12 @@ download). Upload history and CDN records are visible to admins only (`Logs -> T
 
 Accessible to both **admin** and **user** roles:
 
-- Lists PPE R2 storage (`listStorageAction`) and presentation assets (`listUploadsAction`).
+- Shows PPE R2 storage quota (`listStorageAction`); existing CDN asset and storage link
+  lists (`listUploadsAction`, `listStorageAction` files) and delete actions are admin-only.
 - Uploads permitted media assets (`presignUploadAction` -> R2 `PUT` -> `completeUploadAction`)
   and returns the public `cdn-ppe.premiumportal.id` URL (`png`, `jpg`, `webp`, `gif` up to
   10 MB; `mp4`, `webm`, `mov`, `mp3`, `m4a`, `wav`, `ogg` up to 100 MB, enforced by the
   PPE backend).
-- Non-admin users do not see `similarity-checker` files or delete controls.
 `getUserAccounts` is still available server-side
 (`POST /api/accounts/:id/apps/:appId/list-accounts/fetch`) for apps that only
 expose a shared list, but the dashboard uses the per-item endpoint for
@@ -264,7 +264,7 @@ while.
 
 Sign in with a username and password.
 
-- **admin** — username `admin`, password `ADMIN_PASSWORD` from `.env`. Creates
+- **admin** — username `pro`, password `ADMIN_PASSWORD` from `.env`. Creates
   users, resets their passwords, and deletes them on the **Users** page.
 - **user** — created by the admin. Can view data and fetch cookies, but cannot add
   or manage anything.

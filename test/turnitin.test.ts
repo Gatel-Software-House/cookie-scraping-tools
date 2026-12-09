@@ -48,7 +48,7 @@ describe("Turnitin / Similarity Checker integration", () => {
     const loginRes = await fetch(`${baseUrl}/api/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: "admin", password: adminPassword }),
+      body: JSON.stringify({ username: "pro", password: adminPassword }),
     });
     assert.equal(loginRes.status, 200);
     adminCookie = loginRes.headers.get("set-cookie")?.split(";")[0] ?? "";
