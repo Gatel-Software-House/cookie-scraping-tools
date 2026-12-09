@@ -251,6 +251,7 @@ export function CdnPage({ accountId, onSelectAccount }: { accountId: string | nu
               </CardContent>
             </Card>
 
+            {isAdmin && (
             <Card className="shadow-panel">
               <CardHeader>
                 <div className="relative">
@@ -324,7 +325,7 @@ export function CdnPage({ accountId, onSelectAccount }: { accountId: string | nu
 
                 <div className="flex flex-col gap-2 border-t border-border pt-3">
                   <div className="text-xs font-medium text-muted-foreground">
-                    PPE Storage Files ({visibleStorage.length}){!isAdmin ? " · Similarity files hidden" : ""}
+                    PPE Storage Files ({visibleStorage.length})
                   </div>
                   {loading && !data ? (
                     <Skeleton className="h-12 w-full" />
@@ -384,6 +385,7 @@ export function CdnPage({ accountId, onSelectAccount }: { accountId: string | nu
                 </div>
               </CardContent>
             </Card>
+            )}
           </>
         )}
       </main>

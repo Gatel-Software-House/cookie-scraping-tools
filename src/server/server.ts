@@ -1164,9 +1164,9 @@ app.get<{ Params: { id: string } }>("/api/accounts/:id/cdn/files", USER, async (
   return {
     ok: true,
     usage: res.usage,
-    uploads: res.uploads,
-    // Riwayat dokumen similarity-checker tetap khusus admin.
-    storageFiles: isAdmin ? res.storageFiles : res.storageFiles.filter((f) => f.service !== "similarity-checker"),
+    // Daftar file/link CDN yang sudah ada hanya boleh dilihat admin.
+    uploads: isAdmin ? res.uploads : [],
+    storageFiles: isAdmin ? res.storageFiles : [],
   };
 });
 
