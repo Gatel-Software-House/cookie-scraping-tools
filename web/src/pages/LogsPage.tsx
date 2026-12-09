@@ -47,7 +47,8 @@ export function LogsPage() {
   const [cdnLoading, setCdnLoading] = useState(false);
   const [cdnError, setCdnError] = useState<string | null>(null);
   const [cdnSearch, setCdnSearch] = useState("");
-
+  const [cdnPage, setCdnPage] = useState(1);
+  const [localUploadsPage, setLocalUploadsPage] = useState(1);
   async function loadCdn() {
     setCdnLoading(true);
     setCdnError(null);
@@ -93,6 +94,33 @@ export function LogsPage() {
   // dijepit di sini supaya halaman tetap valid kalau jumlah log menyusut
   const currentPage = Math.min(page, pageCountOf(filtered?.length ?? 0));
   const visible = filtered?.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  const cdnFiltered = useMemo(() => {
+    if (!cdn) return [];
+    const q = cdnSearch.trim().toLowerCase();
+    if (!q) return cdn.items;
+    return cdn.items.filter(
+      (it) =>
+        it.fileName.toLowerCase().includes(q) ||
+        it.accountLabel.toLowerCase().includes(q) ||
+        (it.uploadedBy ?? "").toLowerCase().includes(q) ||
+        (it.cdnUrl ?? "").toLowerCase().includes(q),
+    );
+  }, [cdn, cdnSearch]);
+  const currentCdnPage = Math.min(cdnPage, pageCountOf(cdnFiltered.length));
+  const visibleCdn = cdnFiltered.slice((currentCdnPage - 1) * PAGE_SIZE, currentCdnPage * PAGE_SIZE);
+  const cdnLocalFiltered = useMemo(() => {
+    if (!cdn) return [];
+    const q = cdnSearch.trim().toLowerCase();
+    if (!q) return cdn.localUploads;
+    return cdn.localUploads.filter(
+      (u) =>
+        (u.message ?? "").toLowerCase().includes(q) ||
+        (u.username ?? "").toLowerCase().includes(q) ||
+        (u.account_label ?? "").toLowerCase().includes(q),
+    );
+  }, [cdn, cdnSearch]);
+  const currentLocalPage = Math.min(localUploadsPage, pageCountOf(cdnLocalFiltered.length));
+  const visibleLocal = cdnLocalFiltered.slice((currentLocalPage - 1) * PAGE_SIZE, currentLocalPage * PAGE_SIZE);
 
   return (
     <div className="min-h-full bg-background">
@@ -199,7 +227,11 @@ export function LogsPage() {
                       className="pl-8"
                       placeholder="Search CDN files, accounts, or uploader…"
                       value={cdnSearch}
-                      onChange={(e) => setCdnSearch(e.target.value)}
+                      onChange={(e) => {
+                        setCdnSearch(e.target.value);
+                        setCdnPage(1);
+                        setLocalUploadsPage(1);
+                      }}
                     />
                   </div>
                   <Button size="sm" variant="outline" disabled={cdnLoading} onClick={() => void loadCdn()}>
@@ -230,19 +262,9 @@ export function LogsPage() {
                 ) : !cdn || cdn.items.length === 0 ? (
                   <p className="text-sm text-muted-foreground">No uploaded CDN documents found yet.</p>
                 ) : (
-                  <ul className="flex flex-col gap-1.5">
-                    {cdn.items
-                      .filter((it) => {
-                        const q = cdnSearch.trim().toLowerCase();
-                        if (!q) return true;
-                        return (
-                          it.fileName.toLowerCase().includes(q) ||
-                          it.accountLabel.toLowerCase().includes(q) ||
-                          (it.uploadedBy ?? "").toLowerCase().includes(q) ||
-                          (it.cdnUrl ?? "").toLowerCase().includes(q)
-                        );
-                      })
-                      .map((it) => (
+                  <>
+                    <ul className="flex flex-col gap-1.5">
+                      {visibleCdn.map((it) => (
                         <li key={`${it.accountId}:${it.engine}:${it.id}`} className="flex flex-col gap-1.5 rounded-xl border border-border/60 px-3 py-2.5 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex min-w-0 items-center gap-2">
@@ -291,33 +313,24 @@ export function LogsPage() {
                           )}
                         </li>
                       ))}
-                  </ul>
+                    </ul>
+                    <Pagination page={currentCdnPage} total={cdnFiltered.length} onChange={setCdnPage} />
+                  </>
                 )}
-
                 {cdn && cdn.localUploads.length > 0 && (
                   <div className="flex flex-col gap-1.5 border-t border-border pt-3">
                     <div className="text-xs font-medium text-muted-foreground">Website upload log</div>
                     <ul className="flex flex-col gap-1">
-                      {cdn.localUploads
-                        .filter((u) => {
-                          const q = cdnSearch.trim().toLowerCase();
-                          if (!q) return true;
-                          return (
-                            (u.message ?? "").toLowerCase().includes(q) ||
-                            (u.username ?? "").toLowerCase().includes(q) ||
-                            (u.account_label ?? "").toLowerCase().includes(q)
-                          );
-                        })
-                        .slice(0, 30)
-                        .map((u) => (
-                          <li key={u.id} className="flex items-center justify-between gap-2 rounded-lg border border-border/50 px-2.5 py-1.5 text-xs">
-                            <span className="truncate">
-                              <strong>{u.username ?? "?"}</strong> · {u.account_label ?? u.account_id ?? "-"} · {u.message ?? "-"}
-                            </span>
-                            <Badge variant={u.ok ? "success" : "destructive"}>{u.ok ? "ok" : "failed"}</Badge>
-                          </li>
-                        ))}
+                      {visibleLocal.map((u) => (
+                        <li key={u.id} className="flex items-center justify-between gap-2 rounded-lg border border-border/50 px-2.5 py-1.5 text-xs">
+                          <span className="truncate">
+                            <strong>{u.username ?? "?"}</strong> · {u.account_label ?? u.account_id ?? "-"} · {u.message ?? "-"}
+                          </span>
+                          <Badge variant={u.ok ? "success" : "destructive"}>{u.ok ? "ok" : "failed"}</Badge>
+                        </li>
+                      ))}
                     </ul>
+                    <Pagination page={currentLocalPage} total={cdnLocalFiltered.length} onChange={setLocalUploadsPage} />
                   </div>
                 )}
               </CardContent>

@@ -9,6 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Copy, Download, ExternalLink, FileImage, HardDrive, RefreshCw, Search, Trash2, Upload } from "lucide-react";
 import { api, type AccountDto, type CdnListDto, type CdnUploadItemDto } from "@/lib/api";
 import { useIsAdmin } from "@/lib/me";
+import { Pagination, pageCountOf, PAGE_SIZE } from "@/components/Pagination";
 import { PageHeader } from "@/components/PageHeader";
 import { toast } from "@/lib/toast";
 
@@ -29,6 +30,8 @@ export function CdnPage({ accountId, onSelectAccount }: { accountId: string | nu
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [uploadsPage, setUploadsPage] = useState(1);
+  const [storagePage, setStoragePage] = useState(1);
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [lastUpload, setLastUpload] = useState<CdnUploadItemDto | null>(null);
@@ -59,6 +62,8 @@ export function CdnPage({ accountId, onSelectAccount }: { accountId: string | nu
   useEffect(() => {
     if (!accountId) return;
     setLastUpload(null);
+    setUploadsPage(1);
+    setStoragePage(1);
     void loadFiles(accountId);
   }, [accountId, loadFiles]);
 
@@ -127,6 +132,10 @@ export function CdnPage({ accountId, onSelectAccount }: { accountId: string | nu
       ),
     [data, q],
   );
+  const currentUploadsPage = Math.min(uploadsPage, pageCountOf(visibleUploads.length));
+  const pagedUploads = visibleUploads.slice((currentUploadsPage - 1) * PAGE_SIZE, currentUploadsPage * PAGE_SIZE);
+  const currentStoragePage = Math.min(storagePage, pageCountOf(visibleStorage.length));
+  const pagedStorage = visibleStorage.slice((currentStoragePage - 1) * PAGE_SIZE, currentStoragePage * PAGE_SIZE);
 
   return (
     <div className="min-h-full bg-background">
@@ -250,7 +259,11 @@ export function CdnPage({ accountId, onSelectAccount }: { accountId: string | nu
                     className="pl-8"
                     placeholder="Search uploaded CDN files or URLs…"
                     value={search}
-                    onChange={(e) => setSearch(e.target.value)}
+                    onChange={(e) => {
+                      setSearch(e.target.value);
+                      setUploadsPage(1);
+                      setStoragePage(1);
+                    }}
                   />
                 </div>
               </CardHeader>
@@ -263,7 +276,7 @@ export function CdnPage({ accountId, onSelectAccount }: { accountId: string | nu
                     <p className="text-xs text-muted-foreground">No CDN assets uploaded yet.</p>
                   ) : (
                     <ul className="flex flex-col gap-1.5">
-                      {visibleUploads.map((u) => (
+                      {pagedUploads.map((u) => (
                         <li key={u.id} className="flex flex-col gap-1.5 rounded-xl border border-border px-3 py-2 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="truncate font-medium">{u.name}</span>
@@ -306,6 +319,7 @@ export function CdnPage({ accountId, onSelectAccount }: { accountId: string | nu
                       ))}
                     </ul>
                   )}
+                  <Pagination page={currentUploadsPage} total={visibleUploads.length} onChange={setUploadsPage} />
                 </div>
 
                 <div className="flex flex-col gap-2 border-t border-border pt-3">
@@ -318,7 +332,7 @@ export function CdnPage({ accountId, onSelectAccount }: { accountId: string | nu
                     <p className="text-xs text-muted-foreground">No visible storage files.</p>
                   ) : (
                     <ul className="flex flex-col gap-1.5">
-                      {visibleStorage.map((f) => (
+                      {pagedStorage.map((f) => (
                         <li key={f.id} className="flex flex-col gap-1.5 rounded-xl border border-border px-3 py-2 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="truncate font-medium">{f.name}</span>
@@ -366,6 +380,7 @@ export function CdnPage({ accountId, onSelectAccount }: { accountId: string | nu
                       ))}
                     </ul>
                   )}
+                  <Pagination page={currentStoragePage} total={visibleStorage.length} onChange={setStoragePage} />
                 </div>
               </CardContent>
             </Card>

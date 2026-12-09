@@ -18,6 +18,7 @@ const NAV = [
   { to: "/apps", label: "Apps", icon: LayoutGrid, match: (p: string) => p.startsWith("/apps") },
   { to: "/cdn", label: "CDN Storage", icon: HardDrive, match: (p: string) => p.startsWith("/cdn") },
   { to: "/logs", label: "Logs", icon: ScrollText, match: (p: string) => p === "/logs", adminOnly: true },
+  { to: "/users", label: "Users", icon: Users, match: (p: string) => p === "/users", adminOnly: true },
   { to: "/tutorial", label: "Tutorial", icon: BookOpen, match: (p: string) => p === "/tutorial" },
 ];
 
