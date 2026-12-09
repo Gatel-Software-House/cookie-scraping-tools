@@ -207,12 +207,35 @@ A live scan of the catalog shows the same endpoint works for **every
 | Magnific (Freepik) | 1 |
 | Vecteezy | 1 |
 | Komik Klasik | 1 |
-| Turnitins.ai | 1 |
 
 `"cookies"` and `"list"` apps answer `400` from that endpoint, so they keep
 their own flow (cookies / shared account list). `"link"` apps with 0 items
 (Creative-Fabrica, Pngtree, Slidesdocs, info ChatGPT) stay direct links.
 
+## Turnitin / Similarity Checker (Premium Portal Extended)
+
+Reverse-engineered from `Extension - Premium Portal Extended 1.0.1`
+(`ppe.premiumportal.id/dashboard`, `/tools` -> `Similarity Checker`
+`/similarity-checker`) and `premiumportal.id/turnitin`:
+
+- `Turnitins.ai` in the app catalog points to `premiumportal.id/turnitinsai`,
+  and `/items/creds/single/{itemId}` returns only placeholder values
+  (`admin@admin.com` / `12345678`).
+- The live checker runs on **`https://ppe.premiumportal.id/dashboard/similarity-checker`**
+  using the same `accessToken` cookie via Next.js Server Actions:
+  - `getSimilarityPointsAction()` -> monthly remaining points
+  - `listSimilarityHistoryAction({ page, limit })` -> check history & report paths
+  - `createSimilarityAction(FormData)` -> `.pdf`/`.docx` upload (`1_file`, `1_mode`,
+    `1_includeLogo`, `1_includeQuotes`, `1_includeBilbiograpy`)
+  - `getSimilarityProgressAction(id)` -> live percentage & final CDN report (`cdn-ppe.premiumportal.id/be/...`)
+- Accounts without an active PPE subscription redirect to `/pages/non-subs` and
+  automatically fall back to `https://premiumportal.id/turnitinsai`
+  (`getTurnitinsAIUserQuota`, `getTurnitinsAIDocuments`, `submitTurnitinsAI`),
+  which also supports `.doc`, `.ppt`, and `.pptx`.
+
+In the dashboard, selecting **Turnitins.ai** opens the built-in Similarity
+Checker panel for that account (quota, upload, live progress polling, and report
+download).
 `getUserAccounts` is still available server-side
 (`POST /api/accounts/:id/apps/:appId/list-accounts/fetch`) for apps that only
 expose a shared list, but the dashboard uses the per-item endpoint for
