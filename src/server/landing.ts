@@ -41,10 +41,15 @@ const PATHS = {
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   cookie:
     '<path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5"/><path d="M8.5 8.5v.01"/><path d="M16 15.5v.01"/><path d="M12 12v.01"/><path d="M11 17v.01"/><path d="M7 14v.01"/>',
+  hardDrive:
+    '<line x1="22" x2="2" y1="12" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" x2="6.01" y1="16" y2="16"/><line x1="10" x2="10.01" y1="16" y2="16"/>',
 } as const;
 
 const icon = (name: keyof typeof PATHS, size = 20) =>
   `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PATHS[name]}</svg>`;
+const appFavicon = (domain: string) =>
+  `<img src="https://www.google.com/s2/favicons?sz=64&domain=${domain}" alt="" loading="lazy" />`;
+
 
 /** Logo aplikasi -- sama dengan web/src/components/Logo.tsx. `id` harus unik per halaman. */
 const logo = (id: string, size: number) => `<svg viewBox="0 0 40 40" width="${size}" height="${size}" aria-hidden="true">
@@ -82,8 +87,10 @@ const STEPS: [title: string, text: string][] = [
 ];
 
 const PAGES: [icon: keyof typeof PATHS, title: string, text: string][] = [
-  ["dashboard", "Dashboard", "Every account at a glance: status, last check, time left, and one-click export."],
-  ["grid", "Apps", "Browse the provider's app catalog, search it, and fetch cookies per item or account slot."],
+  ["dashboard", "Dashboard", "Active sessions at a glance: expiry runway, status, pagination, and one-click export."],
+  ["key", "Akun", "Manage accounts, bulk import username|password, toggle status, and run session checks."],
+  ["grid", "Apps", "Search accounts with a compact dropdown, browse app catalogs, and fetch cookies per item."],
+  ["hardDrive", "CDN storage", "Upload and manage images, video, and audio assets linked to each portal account."],
   ["scroll", "Logs", "Sign-ins, cookie downloads, and worker activity, filterable by IP address."],
   ["users", "Users", "Create users with an optional expiry date and set how long a session lasts."],
   ["book", "Tutorial", "A step-by-step guide to importing cookies with Cookie-Editor."],
@@ -107,70 +114,202 @@ const MINI_FEATURES: [icon: keyof typeof PATHS, title: string, text: string][] =
 
 // ---------- potongan HTML ----------
 
-/** Tiruan dashboard asli, ukurannya ikut lebar bingkai (container query, satuan em). */
+/** Tiruan aplikasi interaktif di landing page: sidebar & tab mobile bisa diklik pindah antar menu. */
 function dashboardMock(): string {
-  const rows: [string, string, string, string, string, string][] = [
-    ["Account 1", "primary", "valid", "2m ago", "61d left", "79"],
-    ["Account 2", "", "valid", "4m ago", "7d left", "79"],
-    ["Account 3", "", "valid", "6m ago", "28d left", "64"],
-    ["Account 4", "", "error", "9m ago", "—", "0"],
+  const menu: [id: string, ic: keyof typeof PATHS, label: string][] = [
+    ["dashboard", "dashboard", "Dashboard"],
+    ["akun", "key", "Akun"],
+    ["apps", "grid", "Apps"],
+    ["cdn", "hardDrive", "CDN storage"],
+    ["logs", "scroll", "Logs"],
+    ["users", "users", "Users"],
+    ["tutorial", "book", "Tutorial"],
   ];
-  const status = (s: string) =>
-    s === "valid" ? '<span class="m-badge ok">Active</span>' : '<span class="m-badge err">Sign-in failed</span>';
+  const activeRows: [string, string, string, string, string][] = [
+    ["Account 1", "primary", "2m ago", "61d left", "79"],
+    ["Account 2", "", "4m ago", "7d left", "79"],
+    ["Account 3", "", "6m ago", "28d left", "64"],
+  ];
+  const allRows: [string, string, string, string, string][] = [
+    ["Account 1", "ok", "Active", "2m ago", "61d left"],
+    ["Account 2", "ok", "Active", "4m ago", "7d left"],
+    ["Account 3", "warn", "Not checked", "—", "—"],
+    ["Account 4", "err", "Sign-in failed", "9m ago", "—"],
+  ];
   const activity: [boolean, string, string, string][] = [
     [true, "acc-1", "login — 2 cookies, refreshed", "2m"],
     [true, "acc-2", "apps-sync — 79 apps, 437 items", "4m"],
     [true, "acc-1", "item-fetch — cookie.json downloaded", "5m"],
-    [false, "acc-4", "login — wrong password", "9m"],
   ];
+  const head = (title: string, sub: string, btn: string) => `<div class="m-head">
+    <div><b>${title}</b><small>${sub}</small></div>
+    <div class="m-head-r">${btn ? `<span class="m-btn">${btn}</span>` : ""}<span class="m-avatar">AD</span></div>
+  </div>`;
+  const mobileTabs = `<div class="m-tabs" role="tablist" aria-label="Preview pages">${menu
+    .map(([id, , label], i) => `<button type="button" class="m-tab${i === 0 ? " active" : ""}" data-mock-tab="${id}" data-mock-title="${label}">${label}</button>`)
+    .join("")}</div>`;
+
   return `<div class="screen">
     <aside class="m-side">
       <div class="m-brand">${logo("mk", 28)}<div><b>Cookie Scraping</b><small>Tools</small></div></div>
-      <div class="m-label">Menu</div>
-      <div class="m-nav active">${icon("dashboard", 14)}Dashboard</div>
-      <div class="m-nav">${icon("grid", 14)}Apps</div>
-      <div class="m-nav">${icon("scroll", 14)}Logs</div>
-      <div class="m-nav">${icon("users", 14)}Users</div>
-      <div class="m-nav">${icon("book", 14)}Tutorial</div>
-      <div class="m-user"><b>admin</b><small>Admin</small></div>
+      <div class="m-label">Pages</div>
+      ${menu
+        .map(
+          ([id, ic, label], i) =>
+            `<button type="button" class="m-nav${i === 0 ? " active" : ""}" data-mock-tab="${id}" data-mock-title="${label}">${icon(ic, 14)}<span>${label}</span></button>`,
+        )
+        .join("")}
+      <div class="m-user"><b>admin</b><small>Administrator</small></div>
     </aside>
     <div class="m-main">
-      <div class="m-head">
-        <div><b>Dashboard</b><small>Account and cookie status, always up to date</small></div>
-        <div class="m-head-r"><span class="m-btn">${icon("refresh", 12)}<span>Refresh All</span></span><span class="m-avatar">AD</span></div>
-      </div>
-      <div class="m-body">
-        <div class="m-stats">
-          <div class="m-stat"><div><small>Total accounts</small><b>4</b></div><span class="m-ic">${icon("users", 14)}</span></div>
-          <div class="m-stat"><div><small>Active</small><b>3</b></div><span class="m-ic ok">${icon("circleCheck", 14)}</span></div>
-          <div class="m-stat"><div><small>Needs attention</small><b class="err">1</b></div><span class="m-ic err">${icon("alert", 14)}</span></div>
-        </div>
-        <div class="m-card">
-          <div class="m-card-h"><b>Accounts &amp; cookies</b><span class="m-search">${icon("search", 11)}Search accounts…</span></div>
-          <div class="m-table">
-            <div class="m-tr m-th"><span>Account</span><span>Status</span><span class="m-hide">Checked</span><span class="m-hide">Session ends</span><span class="m-hide">Apps</span><span class="m-right">Actions</span></div>
-            ${rows
+      ${mobileTabs}
+      <div class="m-pane active" data-mock-pane="dashboard">
+        ${head("Dashboard", "Active sessions only, always up to date", `${icon("refresh", 12)}<span>Refresh All</span>`)}
+        <div class="m-body">
+          <div class="m-stats">
+            <div class="m-stat"><div><small>Accounts</small><b>14</b></div><span class="m-ic">${icon("users", 14)}</span></div>
+            <div class="m-stat"><div><small>Active</small><b>11</b></div><span class="m-ic ok">${icon("circleCheck", 14)}</span></div>
+            <div class="m-stat"><div><small>Needs attention</small><b class="err">2</b></div><span class="m-ic err">${icon("alert", 14)}</span></div>
+          </div>
+          <div class="m-card">
+            <div class="m-card-h"><b>Active accounts</b><span class="m-search">${icon("search", 11)}Search name or email</span></div>
+            <div class="m-table">
+              <div class="m-tr m-th"><span>Account</span><span>Status</span><span class="m-hide">Checked</span><span class="m-hide">Session</span><span class="m-hide">Apps</span><span class="m-right">Actions</span></div>
+              ${activeRows
+                .map(
+                  ([name, tag, checked, ends, apps]) => `<div class="m-tr">
+                <span><b>${name}</b>${tag ? '<i class="m-tag">Primary</i>' : ""}</span>
+                <span><span class="m-badge ok">Active</span></span>
+                <span class="m-hide m-muted">${checked}</span>
+                <span class="m-hide m-muted">${ends}</span>
+                <span class="m-hide">${apps} apps</span>
+                <span class="m-right"><i class="m-mini">${icon("refresh", 10)}</i><i class="m-export">cookie.json</i></span>
+              </div>`,
+                )
+                .join("")}
+            </div>
+            <div class="m-pag"><span>1–10 of 11 accounts</span><span><i class="on">1</i><i>2</i></span></div>
+          </div>
+          <div class="m-card m-activity">
+            <div class="m-card-h"><b>Recent runs</b><span class="m-link">Open logs</span></div>
+            ${activity
               .map(
-                ([name, tag, st, checked, ends, apps]) => `<div class="m-tr">
-              <span><b>${name}</b>${tag ? '<i class="m-tag">Primary</i>' : ""}</span>
-              <span>${status(st)}</span>
-              <span class="m-hide m-muted">${checked}</span>
-              <span class="m-hide m-muted">${ends}</span>
-              <span class="m-hide">${apps} apps</span>
-              <span class="m-right"><i class="m-mini">${icon("refresh", 10)}</i><i class="m-export${st === "valid" ? "" : " off"}">Export cookie.json</i></span>
-            </div>`,
+                ([ok, acc, msg, t]) =>
+                  `<div class="m-act"><span class="m-dot ${ok ? "ok" : "err"}"></span><b>${acc}</b><span class="m-muted">${msg}</span><span class="m-time">${t} ago</span></div>`,
               )
               .join("")}
           </div>
         </div>
-        <div class="m-card m-activity">
-          <div class="m-card-h"><b>Recent activity</b><span class="m-link">View all logs</span></div>
-          ${activity
-            .map(
-              ([ok, acc, msg, t]) =>
-                `<div class="m-act"><span class="m-dot ${ok ? "ok" : "err"}"></span><b>${acc}</b><span class="m-muted">${msg}</span><span class="m-time">${t} ago</span></div>`,
-            )
-            .join("")}
+      </div>
+
+      <div class="m-pane" data-mock-pane="akun" hidden>
+        ${head("Akun", "11 active · 2 attention · 1 pending", `${icon("key", 12)}<span>Bulk add</span>`)}
+        <div class="m-body">
+          <div class="m-card">
+            <div class="m-card-h">
+              <div class="m-pills"><i class="on">All 14</i><i>Active 11</i><i>Attention 2</i><i>Pending 1</i></div>
+              <span class="m-search">${icon("search", 11)}username|password</span>
+            </div>
+            <div class="m-table">
+              <div class="m-tr m-th"><span>Account</span><span>Status</span><span class="m-hide">Checked</span><span class="m-hide">Session</span><span class="m-hide">Mode</span><span class="m-right">Actions</span></div>
+              ${allRows
+                .map(
+                  ([name, tone, label, checked, ends]) => `<div class="m-tr">
+                <span><b>${name}</b></span>
+                <span><span class="m-badge ${tone}">${label}</span></span>
+                <span class="m-hide m-muted">${checked}</span>
+                <span class="m-hide m-muted">${ends}</span>
+                <span class="m-hide m-muted">Enabled</span>
+                <span class="m-right"><i class="m-mini">${icon("refresh", 10)}</i><i class="m-export">Check</i></span>
+              </div>`,
+                )
+                .join("")}
+            </div>
+            <div class="m-pag"><span>1–10 of 14 accounts</span><span><i class="on">1</i><i>2</i></span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="m-pane" data-mock-pane="apps" hidden>
+        ${head("Apps", "Fetch cookies or login details from any account", "")}
+        <div class="m-body">
+          <div class="m-picker"><span class="m-dot ok"></span><b>Account 1</b><i class="m-tag">Primary</i><span class="m-muted">14 accounts</span><span class="m-link">Search &amp; switch ▾</span></div>
+          <div class="m-card">
+            <div class="m-card-h">
+              <div class="m-pills"><i class="on">All 79</i><i>Cookies 62</i><i>Credentials 12</i><i>Turnitin 1</i></div>
+              <span class="m-search">${icon("search", 11)}Search apps, e.g. Netflix or ChatGPT</span>
+            </div>
+            <div class="m-apps">
+              ${[
+                ["netflix.com", "Netflix", "Cookies, 12 items"],
+                ["chatgpt.com", "ChatGPT", "Cookies, 8 items"],
+                ["canva.com", "Canva", "Cookies, 5 items"],
+                ["turnitin.com", "Turnitin", "Similarity checker"],
+                ["spotify.com", "Spotify", "Cookies, 6 items"],
+                ["capcut.com", "CapCut", "Credentials, 4 items"],
+                ["grammarly.com", "Grammarly", "Cookies, 4 items"],
+                ["claude.ai", "Claude", "Cookies, 3 items"],
+                ["perplexity.ai", "Perplexity", "Credentials, 3 items"],
+              ]
+                .map(
+                  ([domain, name, meta]) =>
+                    `<div class="m-app"><span class="m-app-ic">${appFavicon(domain)}</span><div class="m-app-meta"><b>${name}</b><small>${meta}</small></div><span class="m-app-chev">›</span></div>`,
+                )
+                .join("")}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="m-pane" data-mock-pane="cdn" hidden>
+        ${head("CDN storage", "Upload and manage images, video, and audio", `${icon("refresh", 12)}<span>Reload</span>`)}
+        <div class="m-body">
+          <div class="m-card">
+            <div class="m-card-h"><b>Storage used</b><span class="m-muted">142.4 MB of 1.0 GB</span></div>
+            <div class="m-meter"><i style="width:28%"></i></div>
+          </div>
+          <div class="m-card">
+            <div class="m-card-h"><b>Uploaded files</b><span class="m-search">${icon("search", 11)}Filter media…</span></div>
+            <div class="m-act"><span class="m-dot ok"></span><b>hero-banner.webp</b><span class="m-muted">Image · 1.8 MB</span><i class="m-export">Copy URL</i></div>
+            <div class="m-act"><span class="m-dot ok"></span><b>demo-clip.mp4</b><span class="m-muted">Video · 24.5 MB</span><i class="m-export">Copy URL</i></div>
+            <div class="m-act"><span class="m-dot ok"></span><b>intro-audio.mp3</b><span class="m-muted">Audio · 4.2 MB</span><i class="m-export">Copy URL</i></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="m-pane" data-mock-pane="logs" hidden>
+        ${head("Logs", "Sign-ins, cookie access, and worker runs", "")}
+        <div class="m-body">
+          <div class="m-card">
+            <div class="m-card-h"><div class="m-pills"><i class="on">Sign-ins</i><i>Cookie access</i><i>Worker</i></div><span class="m-search">Filter IP…</span></div>
+            <div class="m-act"><span class="m-dot ok"></span><b>admin</b><span class="m-muted">Signed in · 10.0.14.•</span><span class="m-time">1m ago</span></div>
+            <div class="m-act"><span class="m-dot ok"></span><b>member1</b><span class="m-muted">Downloaded Streaming cookie.json · 10.0.22.•</span><span class="m-time">4m ago</span></div>
+            <div class="m-act"><span class="m-dot err"></span><b>unknown</b><span class="m-muted">Failed sign-in · 192.168.•.•</span><span class="m-time">11m ago</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="m-pane" data-mock-pane="users" hidden>
+        ${head("Users", "Dashboard accounts, expiry dates, and session TTL", `${icon("users", 12)}<span>Add user</span>`)}
+        <div class="m-body">
+          <div class="m-card">
+            <div class="m-card-h"><b>Users &amp; session security</b><span class="m-muted">Default TTL: 15 min</span></div>
+            <div class="m-act"><span class="m-dot ok"></span><b>pro</b><span class="m-muted">Administrator · Never expires</span><span class="m-badge ok">Active</span></div>
+            <div class="m-act"><span class="m-dot ok"></span><b>member1</b><span class="m-muted">User · Expires in 28 days</span><span class="m-badge ok">Active</span></div>
+            <div class="m-act"><span class="m-dot err"></span><b>trial2</b><span class="m-muted">User · Expired 2 days ago</span><span class="m-badge err">Expired</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="m-pane" data-mock-pane="tutorial" hidden>
+        ${head("Tutorial", "Import cookies into your browser in 3 steps", "")}
+        <div class="m-body">
+          <div class="m-grid2">
+            <div class="m-card"><b>1. Install Cookie-Editor</b><span class="m-muted">Available for Chrome, Edge, and Firefox.</span></div>
+            <div class="m-card"><b>2. Export cookie.json</b><span class="m-muted">Pick an active account or app slot and click Download.</span></div>
+            <div class="m-card"><b>3. Import &amp; reload</b><span class="m-muted">Open the target site, paste or import JSON, and refresh.</span></div>
+            <div class="m-card"><b>4. Always fresh</b><span class="m-muted">Background worker re-authenticates before expiry.</span></div>
+          </div>
         </div>
       </div>
     </div>
@@ -196,10 +335,10 @@ function features(): string {
     ["Account 4", 41, "3d left"],
   ];
   const apps: [string, string, string, string][] = [
-    ["S", "Streaming app", "12 items", "Cookie"],
-    ["A", "AI assistant", "4 items", "Cookie"],
-    ["D", "Design suite", "2 items", "Credentials"],
-    ["L", "Learning platform", "1 item", "Account list"],
+    ["netflix.com", "Netflix", "12 items", "Cookies"],
+    ["chatgpt.com", "ChatGPT", "8 items", "Cookies"],
+    ["canva.com", "Canva", "5 items", "Credentials"],
+    ["turnitin.com", "Turnitin", "PPE & AI", "Similarity"],
   ];
   const logs: [string, string, string, boolean][] = [
     ["Sign-in", "admin · Chrome on Windows", "just now", true],
@@ -234,8 +373,8 @@ function features(): string {
       <ul class="viz apps">
         ${apps
           .map(
-            ([l, n, c, t]) =>
-              `<li><span class="alogo">${l}</span><span class="aname"><b>${n}</b><small>${c}</small></span><span class="abadge">${t}</span></li>`,
+            ([domain, n, c, t]) =>
+              `<li><span class="alogo">${appFavicon(domain)}</span><span class="aname"><b>${n}</b><small>${c}</small></span><span class="abadge">${t}</span></li>`,
           )
           .join("")}
       </ul>
@@ -363,8 +502,9 @@ h1{margin:0 auto;max-width:54rem;font-size:clamp(2.3rem,6.4vw,4.6rem);line-heigh
 .m-brand svg{width:2.2em;height:2.2em}
 .m-brand b{display:block;font-size:.85em}.m-brand small{display:block;font-size:.6em;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
 .m-label{padding:0 .6em;font-size:.6em;font-weight:600;letter-spacing:.18em;text-transform:uppercase;color:var(--muted)}
-.m-nav{display:flex;align-items:center;gap:.6em;padding:.5em .6em;border-radius:.5em;font-size:.82em;color:rgb(236 231 244/.8)}
-.m-nav.active{background:#221a32;color:#fff}.m-nav.active svg{color:var(--brand)}
+.m-nav{display:flex;align-items:center;gap:.6em;width:100%;border:0;background:transparent;padding:.5em .6em;border-radius:.5em;font:inherit;font-size:.82em;color:rgb(236 231 244/.78);cursor:pointer;text-align:left;transition:background-color .15s,color .15s}
+.m-nav:hover{background:rgb(255 255 255/.06);color:#fff}
+.m-nav.active{background:#221a32;color:#fff;font-weight:600}.m-nav.active svg{color:var(--brand)}
 .m-user{margin-top:auto;padding:.8em .6em 0;border-top:1px solid #231b33}
 .m-user b{display:block;font-size:.8em}.m-user small{font-size:.6em;letter-spacing:.15em;text-transform:uppercase;color:var(--muted)}
 .m-main{min-width:0}
@@ -389,7 +529,7 @@ h1{margin:0 auto;max-width:54rem;font-size:clamp(2.3rem,6.4vw,4.6rem);line-heigh
 .m-tr b{font-weight:600}.m-muted{color:var(--muted)}
 .m-tag{margin-left:.4em;padding:.1em .5em;border-radius:999px;background:#271f36;font-size:.8em;font-style:normal}
 .m-badge{display:inline-block;padding:.15em .6em;border-radius:999px;font-size:.88em;font-weight:600}
-.m-badge.ok{background:#133a2e;color:#8de6c1}.m-badge.err{background:rgb(255 131 153/.14);color:#ff8399}
+.m-badge.ok{background:#133a2e;color:#8de6c1}.m-badge.warn{background:#3f2d0b;color:#f6cf6b}.m-badge.err{background:rgb(255 131 153/.14);color:#ff8399}
 .m-right{display:flex;justify-content:flex-end;align-items:center;gap:.4em}
 .m-mini{display:grid;place-content:center;width:2em;height:2em;border:1px solid #3c3155;border-radius:999px}
 .m-export{padding:.35em .8em;border-radius:999px;background:#271f36;font-style:normal;font-weight:600;white-space:nowrap}
@@ -399,22 +539,46 @@ h1{margin:0 auto;max-width:54rem;font-size:clamp(2.3rem,6.4vw,4.6rem);line-heigh
 .m-act .m-muted{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .m-dot{width:.55em;height:.55em;border-radius:50%}.m-dot.ok{background:#5fe0b5}.m-dot.err{background:#ff8399}
 .m-time{color:var(--muted)}
+.m-tabs{display:none;gap:.35em;overflow-x:auto;padding:.6em .9em;border-bottom:1px solid var(--line);background:#0d0a13}
+.m-tab{border:1px solid #2e2542;background:transparent;color:var(--muted);padding:.3em .65em;border-radius:999px;font:inherit;font-size:.72em;white-space:nowrap;cursor:pointer}
+.m-tab.active{background:#221a32;border-color:var(--brand);color:#fff;font-weight:600}
+.m-pane[hidden]{display:none}
+.m-pag{display:flex;align-items:center;justify-content:space-between;margin-top:.7em;padding-top:.6em;border-top:1px solid rgb(46 37 66/.5);font-size:.66em;color:var(--muted)}
+.m-pag i{display:inline-block;margin-left:.25em;padding:.15em .55em;border-radius:.35em;font-style:normal}
+.m-pag i.on{background:var(--brand);color:#052a1f;font-weight:700}
+.m-pills{display:flex;flex-wrap:wrap;gap:.3em}
+.m-pills i{padding:.2em .55em;border-radius:.4em;background:#211a2e;font-style:normal;font-size:.66em;color:var(--muted)}
+.m-pills i.on{background:#2d2342;color:#fff;font-weight:600}
+.m-picker{display:flex;align-items:center;gap:.55em;padding:.65em .9em;border-radius:.7em;background:var(--card);border:1px solid var(--line);font-size:.76em}
+.m-picker .m-link{margin-left:auto;color:var(--brand)}
+.m-grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75em}
+.m-grid2 .m-card{display:flex;flex-direction:column;gap:.35em;font-size:.76em}
+.m-apps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.55em;margin-top:.5em}
+.m-app{display:flex;align-items:center;gap:.6em;padding:.55em .7em;border-radius:.65em;border:1px solid var(--line);background:rgb(255 255 255/.025);min-width:0}
+.m-app-ic{display:flex;align-items:center;justify-content:center;width:2.1em;height:2.1em;border-radius:.45em;background:#271f36;overflow:hidden;flex:none}
+.m-app-ic img{width:100%;height:100%;object-fit:contain;padding:.22em}
+.m-app-meta{min-width:0;flex:1}.m-app-meta b{display:block;font-size:.78em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.m-app-meta small{display:block;font-size:.64em;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-app-chev{color:var(--muted);font-size:1em;flex:none}
+.m-card-f{display:flex;align-items:center;justify-content:space-between;margin-top:.4em}
+.m-meter{height:.45em;border-radius:999px;background:#271f36;overflow:hidden}
+.m-meter i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#3ccf9f,#7fe7c3)}
 @container (max-width:640px){
   .screen{grid-template-columns:1fr;font-size:3cqw}
   .m-side{display:none}
+  .m-tabs{display:flex}
   .m-hide{display:none}
   .m-tr{grid-template-columns:1.3fr 1fr 1.4fr}
+  .m-grid2,.m-apps{grid-template-columns:1fr}
   .m-stats{gap:.6em}
-  .m-activity{display:none}
   .m-btn span{display:none}
 }
 
 /* Kartu melayang di atas pratinjau */
-.float{position:absolute;z-index:2;display:flex;align-items:center;gap:.7rem;padding:.75rem 1rem;border-radius:.9rem;background:rgb(29 23 40/.92);border:1px solid rgb(255 255 255/.12);box-shadow:0 20px 50px -20px rgb(0 0 0/.8);font-size:13px;line-height:1.35;text-align:left}
+.float{position:absolute;z-index:2;pointer-events:none;display:flex;align-items:center;gap:.7rem;padding:.75rem 1rem;border-radius:.9rem;background:rgb(29 23 40/.92);border:1px solid rgb(255 255 255/.12);box-shadow:0 20px 50px -20px rgb(0 0 0/.8);font-size:13px;line-height:1.35;text-align:left}
 .float b{display:block;color:#fff}.float span{color:rgb(239 234 246/.6)}
 .float .fi{display:grid;place-content:center;width:2rem;height:2rem;border-radius:.6rem;flex:none}
 .float.toast{top:34%;right:-1.75rem;border-left:3px solid #5fe0b5}.float.toast .fi{background:#133a2e;color:#8de6c1}
-.float.chip{bottom:14%;left:-2rem}.float.chip .fi{background:#173a30;color:#7fe7c3}
+.float.chip{bottom:-1.4rem;left:16rem}.float.chip .fi{background:#173a30;color:#7fe7c3}
 .js .float{opacity:0;transform:translate3d(0,14px,0);transition:opacity .7s ease,transform .7s cubic-bezier(.16,1,.3,1)}
 .js .preview.in .float{opacity:1;transform:none}
 .js .preview.in .float.toast{transition-delay:.7s}.js .preview.in .float.chip{transition-delay:.95s}
@@ -464,7 +628,8 @@ h2{margin:0 auto;max-width:44rem;font-size:clamp(1.8rem,4vw,2.75rem);line-height
 
 .apps{display:grid;gap:.5rem;margin:1.3rem 0 0;padding:0;list-style:none}
 .apps li{display:flex;align-items:center;gap:.7rem;padding:.55rem .7rem;border-radius:.7rem;background:rgb(255 255 255/.035);border:1px solid rgb(255 255 255/.06);font-size:13px}
-.alogo{display:grid;place-content:center;width:1.9rem;height:1.9rem;border-radius:.5rem;background:linear-gradient(135deg,#2c2342,#3a2470);font-weight:700;flex:none}
+.alogo{display:flex;align-items:center;justify-content:center;width:1.9rem;height:1.9rem;border-radius:.5rem;background:#271f36;overflow:hidden;flex:none}
+.alogo img{width:100%;height:100%;object-fit:contain;padding:.25rem}
 .aname{flex:1;min-width:0}.aname b{display:block;font-weight:600}.aname small{color:rgb(239 234 246/.5)}
 .abadge{padding:.15rem .55rem;border-radius:999px;background:#133a2e;color:#8de6c1;font-size:11.5px;font-weight:600;white-space:nowrap}
 
@@ -501,7 +666,7 @@ h2{margin:0 auto;max-width:44rem;font-size:clamp(1.8rem,4vw,2.75rem);line-height
 /* Halaman di dalam aplikasi */
 .pages{display:grid;gap:1rem;margin:0;padding:0;list-style:none}
 @media (min-width:640px){.pages{grid-template-columns:repeat(2,1fr)}}
-@media (min-width:1040px){.pages{grid-template-columns:repeat(5,1fr)}}
+@media (min-width:1040px){.pages{grid-template-columns:repeat(4,1fr)}}
 .pages li{padding:1.3rem}
 .pages h3{margin-top:.9rem}
 
@@ -589,6 +754,25 @@ const SCRIPT = `(function(){
   function onScroll() { nav.classList.toggle("scrolled", window.scrollY > 8); ticking = false; }
   addEventListener("scroll", function () { if (!ticking) { ticking = true; requestAnimationFrame(onScroll); } }, { passive: true });
   onScroll();
+  var preview = document.getElementById("preview");
+  if (preview) {
+    var titleEl = preview.querySelector(".chrome span");
+    var tabs = preview.querySelectorAll("[data-mock-tab]");
+    var panes = preview.querySelectorAll("[data-mock-pane]");
+    tabs.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var id = btn.getAttribute("data-mock-tab");
+        var title = btn.getAttribute("data-mock-title");
+        tabs.forEach(function (t) { t.classList.toggle("active", t.getAttribute("data-mock-tab") === id); });
+        panes.forEach(function (p) {
+          var on = p.getAttribute("data-mock-pane") === id;
+          p.classList.toggle("active", on);
+          p.hidden = !on;
+        });
+        if (titleEl && title) titleEl.textContent = title;
+      });
+    });
+  }
 })();`;
 
 // ---------- halaman ----------
@@ -667,7 +851,7 @@ export function renderLanding(base: string, fonts: LandingFonts = {}, signedIn =
         <div class="preview reveal" id="preview">
           <div class="frame">
             <div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>Dashboard</span></div>
-            <div class="mock" role="img" aria-label="Preview of the dashboard: account status cards, the accounts table with export buttons, and recent activity">${dashboardMock()}</div>
+            <div class="mock" role="region" aria-label="Interactive preview of the application pages">${dashboardMock()}</div>
           </div>
           <div class="float toast" aria-hidden="true"><span class="fi">${icon("circleCheck", 16)}</span><div><b>Download started</b><span>cookie.json for Account 1</span></div></div>
           <div class="float chip" aria-hidden="true"><span class="fi">${icon("refresh", 16)}</span><div><b>Session refreshed</b><span>Account 2 · 61 days left</span></div></div>
@@ -687,7 +871,7 @@ export function renderLanding(base: string, fonts: LandingFonts = {}, signedIn =
 
       <section class="block wrap" aria-labelledby="pages-h">
         <span class="eyebrow reveal">Inside the app</span>
-        <h2 id="pages-h" class="reveal">Five pages, zero clutter</h2>
+        <h2 id="pages-h" class="reveal">Seven pages, zero clutter</h2>
         <p class="sub reveal">Each page does one job well, on desktop and on your phone.</p>
         <ul class="pages">
           ${PAGES.map(
