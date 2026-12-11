@@ -97,7 +97,7 @@ export function Login({ onSuccess, notice }: { onSuccess: (me: MeDto) => void; n
           <ul className="mt-9 hidden gap-4 lg:grid">
             {HIGHLIGHTS.map(({ icon: Icon, title, text }) => (
               <li key={title} className="flex items-start gap-4">
-                <span className="grid size-11 shrink-0 place-content-center rounded-xl border border-white/15 bg-white/10 text-teal-200 backdrop-blur-md">
+                <span className="grid size-11 shrink-0 place-content-center rounded-xl border border-white/15 bg-white/10 text-[#a6f0d6] backdrop-blur-md">
                   <Icon className="size-5" />
                 </span>
                 <div>

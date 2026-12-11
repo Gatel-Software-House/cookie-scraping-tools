@@ -110,7 +110,7 @@ export function PageHeader({
 }) {
   const { openMenu, logout } = useContext(ShellContext);
   return (
-    <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-border/70 bg-card/60 px-4 py-3 backdrop-blur-md sm:px-6">
+    <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-border bg-background px-4 py-3 sm:px-6">
       <div className="flex min-w-0 items-center gap-2 sm:gap-3">
         <Button className="lg:hidden" variant="ghost" size="icon-sm" onClick={openMenu} aria-label="Open menu">
           <Menu className="size-5" />

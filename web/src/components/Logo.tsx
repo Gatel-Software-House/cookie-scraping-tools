@@ -9,9 +9,9 @@ export function Logo({ className }: { className?: string }) {
     <svg viewBox="0 0 40 40" className={className} aria-hidden="true">
       <defs>
         <linearGradient id={`${id}bg`} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#14b3a9" />
-          <stop offset="0.55" stopColor="#007c7e" />
-          <stop offset="1" stopColor="#3a4481" />
+          <stop offset="0" stopColor="#3ccf9f" />
+          <stop offset="0.55" stopColor="#0a7a5d" />
+          <stop offset="1" stopColor="#4a2d7a" />
         </linearGradient>
         <mask id={`${id}bite`}>
           <rect width="40" height="40" fill="#fff" />
@@ -21,7 +21,7 @@ export function Logo({ className }: { className?: string }) {
       </defs>
       <rect width="40" height="40" rx="11" fill={`url(#${id}bg)`} />
       <circle cx="19" cy="21" r="12" fill="#fff" mask={`url(#${id}bite)`} />
-      <g fill="#0f4f55">
+      <g fill="#2a1840">
         <circle cx="14.5" cy="17" r="2.1" />
         <circle cx="20.5" cy="22.5" r="2.4" />
         <circle cx="14" cy="26" r="1.6" />
