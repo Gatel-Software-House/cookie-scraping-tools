@@ -5,11 +5,11 @@ import { fingerprint, safeEqual } from "./crypto.js";
 import { db, getKv, now, setKv } from "./db.js";
 
 /**
- * Akun dashboard. Satu admin dari .env (username "pro" + ADMIN_PASSWORD) dan
+ * Akun dashboard. Satu admin dari .env (ADMIN_USERNAME + ADMIN_PASSWORD) dan
  * sejumlah user biasa yang dibuat admin, disimpan di SQLite.
  */
 export type Role = "admin" | "user";
-export const ADMIN_USERNAME = "pro";
+export const ADMIN_USERNAME = config.adminUsername;
 const ADMIN_ID = 0; // user di database mulai dari 1
 
 export interface Principal {
@@ -65,7 +65,7 @@ const admin = (ver = adminVersion()): Principal => ({
   id: ADMIN_ID,
   username: ADMIN_USERNAME,
   role: "admin",
-  stamp: fingerprint(config.adminPassword),
+  stamp: fingerprint(`${ADMIN_USERNAME}\0${config.adminPassword}`),
   ver,
   sessionTtlSec: null, // admin selalu pakai default global
 });

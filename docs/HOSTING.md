@@ -26,7 +26,7 @@ Stop and ask the operator about the following. They are not safe to guess:
 1. The **domain/subdomain** to use (for Nginx `server_name` and the TLS certificate).
 2. The **account credentials** (`ACCOUNT_N_EMAIL`/`PASSWORD`). These are the
    operator's real credentials; never generate or guess them.
-3. The dashboard **`ADMIN_PASSWORD`**. An AI may generate it, but must **give the
+3. The dashboard **`ADMIN_USERNAME`** (default `pro`) and **`ADMIN_PASSWORD`**. An AI may generate the password, but must **give the
    value to the operator** (don't leave it only on the server).
 4. Whether the provider's firewall (cloud security group) allows inbound ports
    80/443. Some providers block them at network level, not just in `ufw`.
@@ -140,6 +140,7 @@ PORT=3000
 HOST=127.0.0.1          # bind to localhost only; public access goes through Nginx (section 10)
 DB_PATH=./data/cookies.db
 SECRET_KEY=<generated above>
+ADMIN_USERNAME=pro
 ADMIN_PASSWORD=<generated / from the operator>
 SESSION_TTL_SEC=43200
 COOKIE_SECURE=true      # MUST be true when served over HTTPS (section 10)
@@ -168,7 +169,7 @@ Nginx/TLS (not recommended), at least set `COOKIE_SECURE=false` and open port 30
 in `ufw` explicitly.
 
 **Check:** `cat .env` shows no empty required values (`SECRET_KEY`,
-`ADMIN_PASSWORD`, and at least one `ACCOUNT_1_EMAIL`/`PASSWORD`).
+`ADMIN_USERNAME` (optional, default `pro`), `ADMIN_PASSWORD`, and at least one `ACCOUNT_1_EMAIL`/`PASSWORD`).
 
 ## 8. Build and test manually (before PM2)
 
@@ -321,7 +322,7 @@ pm2 restart cookie-vault-web
 ## 11. Final end-to-end check
 
 1. Open `https://YOUR_DOMAIN.COM/` — the sign-in page appears.
-2. Sign in with username `admin` and the `ADMIN_PASSWORD` from `.env` — you reach
+2. Sign in with `ADMIN_USERNAME` (default `pro`) and `ADMIN_PASSWORD` from `.env` — you reach
    the Dashboard.
 3. Wait until the account **Status** becomes `Active` (the worker needs a few
    ticks to sign in — see `pm2 logs cookie-vault-worker`).

@@ -85,6 +85,7 @@ export const config = {
   host: str("HOST", "0.0.0.0"),
   dbPath: str("DB_PATH", "./data/cookies.db"),
   secretKey: str("SECRET_KEY"),
+  adminUsername: (str("ADMIN_USERNAME") || "pro").toLowerCase(),
   adminPassword: env.ADMIN_PASSWORD ?? "",
   // Sesi login dashboard pendek secara sengaja (lihat settings.ts untuk batas
   // yang boleh diatur admin dari UI): token ditandatangani & membawa "exp"
@@ -129,6 +130,9 @@ export const config = {
 export function assertServerConfig() {
   const problems: string[] = [];
   if (config.secretKey.length < 16) problems.push("SECRET_KEY must be at least 16 characters");
+  if (!/^[a-z0-9._-]{3,32}$/.test(config.adminUsername)) {
+    problems.push("ADMIN_USERNAME must be 3-32 characters: letters, numbers, dot, dash, or underscore");
+  }
   if (config.adminPassword.length < 8) problems.push("ADMIN_PASSWORD must be at least 8 characters");
   if (problems.length) {
     console.error("Invalid .env configuration:\n - " + problems.join("\n - "));

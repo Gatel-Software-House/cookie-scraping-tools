@@ -48,7 +48,7 @@ pip install -r requirements.txt   # or: npm run setup:python
 cp .env.example .env
 nano .env
 #   - SECRET_KEY: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
-#   - ADMIN_PASSWORD: password of the dashboard "pro" (admin) account (not the source account password)
+#   - ADMIN_USERNAME / ADMIN_PASSWORD: credentials of the dashboard admin account (not the source account)
 #   - ACCOUNT_1_EMAIL / ACCOUNT_1_PASSWORD, ACCOUNT_2_..., etc. — the accounts to use
 
 # 3. Build
@@ -264,7 +264,7 @@ while.
 
 Sign in with a username and password.
 
-- **admin** — username `pro`, password `ADMIN_PASSWORD` from `.env`. Creates
+- **admin** — username `ADMIN_USERNAME` (default `pro`), password `ADMIN_PASSWORD` from `.env`. Creates
   users, resets their passwords, and deletes them on the **Users** page.
 - **user** — created by the admin. Can view data and fetch cookies, but cannot add
   or manage anything.

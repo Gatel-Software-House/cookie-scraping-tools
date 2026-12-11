@@ -300,7 +300,7 @@ export function UsersPage() {
           <CardHeader className="grid-cols-[minmax(0,1fr)] gap-3">
             <div>
               <CardTitle>Dashboard users</CardTitle>
-              <CardDescription>The admin account comes from ADMIN_PASSWORD in .env and is not listed here.</CardDescription>
+              <CardDescription>The admin account comes from ADMIN_USERNAME and ADMIN_PASSWORD in .env and is not listed here.</CardDescription>
             </div>
             <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
               <SegmentedFilter<Filter>
