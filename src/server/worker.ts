@@ -1,6 +1,7 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { assertWorkerConfig, config } from "./config.js";
 import { now, logRun } from "./db.js";
-import { getAccount, latestCookies, listAccounts, markStatus, syncAccountsFromEnv } from "./accounts.js";
+import { getAccount, latestCookies, listAccounts, markStatus, syncAccountsFromEnv, type AccountRow } from "./accounts.js";
 import { checkSessionAlive, closeBrowser } from "./portal.js";
 import { refreshAccount } from "./refresh.js";
 
@@ -12,7 +13,8 @@ process.on("SIGTERM", () => (stopping = true));
 process.on("SIGINT", () => (stopping = true));
 
 const inFlight = new Set<string>();
-
+const MAX_CONCURRENT = 2;
+let tickRunning = false;
 async function refresh(accountId: string) {
   const acc = getAccount(accountId);
   if (!acc) return;
@@ -26,45 +28,73 @@ async function refresh(accountId: string) {
   }
 }
 
-async function tick() {
-  // Daftar dibaca ulang setiap tick, supaya akun yang ditambah/dinonaktifkan
-  // dari dashboard langsung berlaku tanpa restart worker.
-  for (const acc of listAccounts()) {
-    if (stopping) return;
-    if (inFlight.has(acc.id)) continue;
-    // Hindari race dengan refresh manual yang dipicu dari tombol dashboard (server.ts).
-    if (acc.status === "refreshing") continue;
-
+async function processAccount(acc: AccountRow) {
+  inFlight.add(acc.id);
+  try {
     const nowSec = now();
-    if (acc.next_attempt_at && acc.next_attempt_at > nowSec) continue;
-
-    const dueForCheck = !acc.last_checked_at || nowSec - acc.last_checked_at >= config.worker.checkIntervalSec;
     const nearExpiry = acc.expires_at !== null && acc.expires_at - nowSec <= config.worker.refreshBeforeSec;
     const neverLoggedIn = !acc.last_refreshed_at;
+    if (neverLoggedIn || nearExpiry) {
+      await refresh(acc.id);
+      return;
+    }
+    // sesi mungkin masih berlaku: verifikasi dulu sebelum login ulang
+    const cookies = latestCookies(acc.id) ?? [];
+    const t0 = Date.now();
+    const check = cookies.length ? await checkSessionAlive(cookies) : { ok: false, expired: true, error: "no cached cookies" };
+    if (check.ok) {
+      markStatus(acc.id, { status: "valid" }, "checked");
+      logRun(acc.id, "check", true, "session still alive", Date.now() - t0);
+      return;
+    }
+    if (!check.expired) {
+      // Error jaringan / rate-limit sementara: jangan menimpa status jadi expired atau memaksa login ulang.
+      markStatus(acc.id, {}, "checked");
+      logRun(acc.id, "check", false, check.error ?? "transient session check error", Date.now() - t0);
+      return;
+    }
+    markStatus(acc.id, { status: "expired" }, "checked");
+    logRun(acc.id, "check", false, "session detected as expired", Date.now() - t0);
+    await refresh(acc.id);
+  } catch (e) {
+    console.error(`[worker] unexpected error for ${acc.id}:`, e);
+    markStatus(acc.id, { status: "error", last_error: (e as Error).message }, "checked");
+  } finally {
+    inFlight.delete(acc.id);
+  }
+}
 
-    if (!dueForCheck && !nearExpiry && !neverLoggedIn) continue;
+async function tick() {
+  if (tickRunning || stopping) return;
+  tickRunning = true;
+  try {
+    // Daftar dibaca ulang setiap tick, supaya akun yang ditambah/dinonaktifkan
+    // dari dashboard langsung berlaku tanpa restart worker.
+    const nowSec = now();
+    const due = listAccounts().filter((acc) => {
+      if (inFlight.has(acc.id)) return false;
+      if (acc.status === "refreshing") return false;
+      if (acc.next_attempt_at && acc.next_attempt_at > nowSec) return false;
+      const dueForCheck = !acc.last_checked_at || nowSec - acc.last_checked_at >= config.worker.checkIntervalSec;
+      const nearExpiry = acc.expires_at !== null && acc.expires_at - nowSec <= config.worker.refreshBeforeSec;
+      const neverLoggedIn = !acc.last_refreshed_at;
+      return dueForCheck || nearExpiry || neverLoggedIn;
+    });
+    if (!due.length) return;
 
-    inFlight.add(acc.id);
-    (async () => {
-      try {
-        if (neverLoggedIn || nearExpiry) {
-          await refresh(acc.id);
-          return;
-        }
-        // sesi mungkin masih berlaku: verifikasi dulu sebelum login ulang
-        const cookies = latestCookies(acc.id) ?? [];
-        const t0 = Date.now();
-        const alive = cookies.length ? await checkSessionAlive(cookies) : false;
-        markStatus(acc.id, { status: alive ? "valid" : "expired" }, "checked");
-        logRun(acc.id, "check", alive, alive ? "session still alive" : "session detected as expired", Date.now() - t0);
-        if (!alive) await refresh(acc.id);
-      } catch (e) {
-        console.error(`[worker] unexpected error for ${acc.id}:`, e);
-        markStatus(acc.id, { status: "error", last_error: (e as Error).message }, "checked");
-      } finally {
-        inFlight.delete(acc.id);
+    let idx = 0;
+    const workers = Array.from({ length: Math.min(MAX_CONCURRENT, due.length) }, async (_, workerIdx) => {
+      if (workerIdx > 0) await delay(300);
+      while (!stopping) {
+        const acc = due[idx++];
+        if (!acc) return;
+        await processAccount(acc);
+        if (!stopping && idx < due.length) await delay(250);
       }
-    })();
+    });
+    await Promise.all(workers);
+  } finally {
+    tickRunning = false;
   }
 }
 

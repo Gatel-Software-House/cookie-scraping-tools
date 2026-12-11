@@ -144,14 +144,26 @@ export async function loginAndCapture(email: string, password: string): Promise<
 }
 
 /**
- * Cek apakah accessToken yang tersimpan masih valid, tanpa login ulang
- * (hanya dianggap valid kalau backend benar-benar menerimanya).
+ * Cek apakah accessToken yang tersimpan masih valid, tanpa login ulang.
+ * Membedakan sesi benar-benar kedaluwarsa (`expired: true`) dari error jaringan/Cloudflare sementara.
  */
-export async function checkSessionAlive(cookies: EditorCookie[]): Promise<boolean> {
+export interface CheckSessionResult {
+  ok: boolean;
+  expired: boolean;
+  error?: string;
+}
+
+export async function checkSessionAlive(cookies: EditorCookie[]): Promise<CheckSessionResult> {
   const accessToken = cookies.find((c) => c.name === "accessToken")?.value;
-  if (!accessToken) return false;
-  const res = (await runPortalClient({ accessToken })) as ClientResult;
-  return res.ok;
+  if (!accessToken) return { ok: false, expired: true, error: "missing accessToken" };
+  const res = (await runPortalClient({ accessToken })) as {
+    ok: boolean;
+    expired?: boolean;
+    transient?: boolean;
+    error?: string;
+  };
+  if (res.ok) return { ok: true, expired: false };
+  return { ok: false, expired: res.expired === true && !res.transient, error: res.error };
 }
 
 export async function closeBrowser() {

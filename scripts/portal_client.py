@@ -68,6 +68,9 @@ import sys
 import json
 import re
 import os
+import random
+import tempfile
+import time
 import uuid
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -77,33 +80,108 @@ PPE_BASE = "https://ppe.premiumportal.id"
 PPE_CDN = "https://cdn-ppe.premiumportal.id/be"
 PP_CDN = "https://cdn.premiumportal.id/be"
 UA_IMPERSONATE = "chrome120"
+
+_ACTION_CACHE_PATH = os.path.join(tempfile.gettempdir(), "cv_portal_actions.json")
+_RETRY_STATUSES = {429, 500, 502, 503, 504}
+
+
+def _load_action_cache() -> dict[str, dict[str, str]]:
+    try:
+        with open(_ACTION_CACHE_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_action_cache(updates: dict[str, dict[str, str]]) -> None:
+    if not updates:
+        return
+    try:
+        data = _load_action_cache()
+        data.update(updates)
+        fd, tmp = tempfile.mkstemp(prefix="cv_act_", suffix=".json", dir=tempfile.gettempdir())
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            os.replace(tmp, _ACTION_CACHE_PATH)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+
+def _request_with_retry(session: "requests.Session", method: str, url: str, retries: int = 2, **kwargs):
+    last_exc: Exception | None = None
+    for attempt in range(retries + 1):
+        try:
+            r = getattr(session, method)(url, **kwargs)
+            if r.status_code not in _RETRY_STATUSES or attempt == retries:
+                return r
+            retry_after = (getattr(r, "headers", None) or {}).get("retry-after")
+            delay = float(retry_after) if retry_after and str(retry_after).isdigit() else 0.6 + random.uniform(0.0, 0.7)
+            time.sleep(min(delay, 3.0))
+        except Exception as e:  # noqa: BLE001
+            last_exc = e
+            if attempt == retries:
+                raise
+            time.sleep(0.5 + random.uniform(0.0, 0.7))
+    raise last_exc  # pragma: no cover
+
+
 def find_actions_on(
     session: "requests.Session",
     base_url: str,
     path: str,
     action_names: list[str],
+    force_refresh: bool = False,
 ) -> tuple[dict[str, str], "requests.Response"]:
-    r = session.get(f"{base_url}{path}", timeout=20)
-    chunk_paths = sorted(set(re.findall(r"/_next/static/chunks/[A-Za-z0-9._~-]+\.js", r.text)))
+    r = _request_with_retry(session, "get", f"{base_url}{path}", timeout=20)
+    chunk_paths = list(dict.fromkeys(re.findall(r"/_next/static/chunks/[A-Za-z0-9._~-]+\.js", r.text)))
+    chunk_set = set(chunk_paths)
     wanted = set(action_names)
     found: dict[str, str] = {}
     if not wanted:
         return found, r
+
+    if not force_refresh:
+        cache = _load_action_cache()
+        for name in wanted:
+            entry = cache.get(f"{base_url}|{path}|{name}")
+            if isinstance(entry, dict) and entry.get("chunk") in chunk_set and entry.get("hash"):
+                found[name] = entry["hash"]
+        if wanted.issubset(found.keys()):
+            return found, r
+
     pattern = re.compile(
         r'\("([a-f0-9]{30,50})"[^()]*,"(' + "|".join(re.escape(n) for n in action_names) + r')"\)'
     )
-    # Chunk khusus halaman biasanya berada di bagian akhir daftar; scan terbalik lebih cepat.
+    for m in pattern.finditer(r.text):
+        found[m.group(2)] = m.group(1)
+    if wanted.issubset(found.keys()):
+        return found, r
+
+    cache_updates: dict[str, dict[str, str]] = {}
+    # Chunk khusus halaman biasanya berada di bagian akhir HTML; scan terbalik lebih cepat.
     for chunk in reversed(chunk_paths):
-        body = session.get(f"{base_url}{chunk}", timeout=20).text
-        for m in pattern.finditer(body):
-            found[m.group(2)] = m.group(1)
+        cr = _request_with_retry(session, "get", f"{base_url}{chunk}", timeout=20)
+        if cr.status_code >= 400:
+            continue
+        for m in pattern.finditer(cr.text):
+            name, h = m.group(2), m.group(1)
+            found[name] = h
+            cache_updates[f"{base_url}|{path}|{name}"] = {"chunk": chunk, "hash": h}
         if wanted.issubset(found.keys()):
             break
+    _save_action_cache(cache_updates)
     return found, r
- 
- 
-def find_action(session: "requests.Session", path: str, action_name: str) -> str | None:
-    found, _ = find_actions_on(session, BASE, path, [action_name])
+
+
+def find_action(session: "requests.Session", path: str, action_name: str, force_refresh: bool = False) -> str | None:
+    found, _ = find_actions_on(session, BASE, path, [action_name], force_refresh=force_refresh)
     return found.get(action_name)
 
 
@@ -115,11 +193,39 @@ def call_action_on(session, base_url, referer_path, action_name_hash, args, time
         "referer": f"{base_url}{referer_path}",
         "origin": base_url,
     }
-    return session.post(f"{base_url}{referer_path}", headers=headers, data=json.dumps(args), timeout=timeout)
- 
+    return _request_with_retry(
+        session,
+        "post",
+        f"{base_url}{referer_path}",
+        headers=headers,
+        data=json.dumps(args),
+        timeout=timeout,
+    )
+
 def call_action(session, referer_path, action_name_hash, args):
     return call_action_on(session, BASE, referer_path, action_name_hash, args)
 
+
+def _is_stale_action_response(r) -> bool:
+    if r.status_code == 404:
+        return True
+    txt = r.text.lower()
+    return "was not found" in txt and ("action" in txt or "server" in txt)
+
+
+def _call_named_action(session, base_url: str, path: str, action_name: str, args, timeout=25):
+    actions, page_res = find_actions_on(session, base_url, path, [action_name])
+    action_hash = actions.get(action_name)
+    if not action_hash:
+        return None, page_res, None
+    r = call_action_on(session, base_url, path, action_hash, args, timeout=timeout)
+    if _is_stale_action_response(r):
+        actions, page_res = find_actions_on(session, base_url, path, [action_name], force_refresh=True)
+        action_hash = actions.get(action_name)
+        if not action_hash:
+            return None, page_res, None
+        r = call_action_on(session, base_url, path, action_hash, args, timeout=timeout)
+    return action_hash, page_res, r
 
 def _build_multipart_action(fields: list[tuple[str, str]], file_field: tuple[str, str, str, bytes] | None = None) -> tuple[bytes, str]:
     """Bangun multipart/form-data ala Next.js encodeReply: field 1_* lebih dulu, "0" paling akhir."""
@@ -210,15 +316,25 @@ def extract_data_line(body: str) -> dict | None:
 
 def get_packages(session) -> dict:
     """Panggil getUserPackages di halaman dashboard; mengembalikan dict parsed."""
-    pkg_hash = find_action(session, "/dashboard", "getUserPackages")
-    if not pkg_hash:
-        return {"success": False, "errors": "getUserPackages action not found (site markup changed?)"}
-    r = call_action(session, "/dashboard", pkg_hash, [])
+    pkg_hash, page_res, r = _call_named_action(session, BASE, "/dashboard", "getUserPackages", [])
+    if not pkg_hash or r is None:
+        if page_res.status_code >= 400:
+            return {"success": False, "transient": True, "errors": f"dashboard HTTP {page_res.status_code}"}
+        return {"success": False, "transient": True, "errors": "getUserPackages action not found (site markup changed?)"}
+    hdrs = getattr(r, "headers", None) or {}
+    set_cookie = str(hdrs.get("set-cookie") or "")
+    if _is_auth_redirect(r) or "session_expired=true" in set_cookie or "accessToken=;" in set_cookie:
+        return {"success": False, "expired": True, "errors": "session expired"}
+    if r.status_code == 429 or r.status_code >= 500:
+        return {"success": False, "transient": True, "errors": f"dashboard HTTP {r.status_code}"}
     parsed = extract_data_line(r.text)
     if parsed is None:
-        return {"success": False, "errors": f"unexpected response (status {r.status_code})"}
+        if _is_auth_redirect(page_res) or "x-action-revalidated" in hdrs:
+            return {"success": False, "expired": True, "errors": "session expired"}
+        return {"success": False, "transient": True, "errors": f"unexpected response (status {r.status_code})"}
+    if not parsed.get("success"):
+        return {**parsed, "expired": True}
     return parsed
-
 
 def get_list_account(session, type_slug: str) -> dict:
     """GET /list-account/{slug} punya tombol "LIST AKUN {SLUG}" yang memanggil
@@ -250,20 +366,43 @@ def get_manual_account(session, service_name: str) -> dict:
 
 
 def do_login(session, email, password) -> dict:
-    login_hash = find_action(session, "/auth/login", "loginAction")
-    if not login_hash:
+    login_hash, page_res, r = _call_named_action(
+        session,
+        BASE,
+        "/auth/login",
+        "loginAction",
+        [{"email": email, "password": password}, {"publicIp": "0.0.0.0"}],
+    )
+    if not login_hash or r is None:
+        if page_res.status_code >= 400:
+            return {"ok": False, "error": f"login page HTTP {page_res.status_code}"}
         return {"ok": False, "error": "loginAction hash not found (login markup changed?)"}
-    r = call_action(session, "/auth/login", login_hash, [{"email": email, "password": password}, {"publicIp": "0.0.0.0"}])
+
+    parsed = extract_data_line(r.text)
+    if parsed and parsed.get("success"):
+        data = parsed.get("data") if isinstance(parsed.get("data"), dict) else {}
+        token = data.get("accessToken")
+        if token:
+            return {"ok": True, "accessToken": token, "refreshToken": data.get("refreshToken")}
+
     m = re.search(r'"accessToken":"(.*?)"', r.text)
     m2 = re.search(r'"refreshToken":"(.*?)"', r.text)
-    if not m:
-        msg = "Wrong email or password, or the account is blocked."
-        err_m = re.search(r'"errors":"(.*?)"', r.text)
-        if err_m:
-            msg = err_m.group(1)
-        return {"ok": False, "error": msg}
-    return {"ok": True, "accessToken": m.group(1), "refreshToken": m2.group(1) if m2 else None}
+    if m:
+        return {"ok": True, "accessToken": m.group(1), "refreshToken": m2.group(1) if m2 else None}
 
+    if r.status_code == 429 or r.status_code >= 500:
+        return {"ok": False, "error": f"login HTTP {r.status_code}"}
+    msg = "Wrong email or password, or the account is blocked."
+    if parsed:
+        data = parsed.get("data") if isinstance(parsed.get("data"), dict) else {}
+        cand = parsed.get("errors") or data.get("message") or data.get("errors") or parsed.get("message")
+        if isinstance(cand, str) and cand and not cand.startswith("$"):
+            msg = cand
+    else:
+        err_m = re.search(r'"(?:errors|message)":"(.*?)"', r.text)
+        if err_m and not err_m.group(1).startswith("$"):
+            msg = err_m.group(1)
+    return {"ok": False, "error": msg}
 
 def run_list_account(req: dict):
     access_token = req.get("accessToken")
@@ -1035,11 +1174,23 @@ def main():
             session.cookies.set("accessToken", access_token, domain="premiumportal.id")
             pkg = get_packages(session)
             if not pkg.get("success"):
+                if not email or not password:
+                    print(
+                        json.dumps(
+                            {
+                                "ok": False,
+                                "expired": bool(pkg.get("expired")),
+                                "transient": bool(pkg.get("transient")),
+                                "error": pkg.get("errors", "session check failed"),
+                            }
+                        )
+                    )
+                    return
                 access_token = None  # token basi/invalid -> paksa login ulang di bawah
 
         if not access_token:
             if not email or not password:
-                print(json.dumps({"ok": False, "error": "accessToken is empty and no email/password was given"}))
+                print(json.dumps({"ok": False, "expired": True, "error": "accessToken is empty and no email/password was given"}))
                 return
             login_res = do_login(session, email, password)
             if not login_res.get("ok"):
