@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 
 const STORE = "tutorial-done";
 
-const STEPS: { title: string; body: React.ReactNode }[] = [
+export const TUTORIAL_STEPS: { title: string; body: React.ReactNode }[] = [
   {
     title: "Install the Cookie-Editor extension",
     body: (
@@ -87,6 +87,8 @@ const STEPS: { title: string; body: React.ReactNode }[] = [
     ),
   },
 ];
+
+const STEPS = TUTORIAL_STEPS;
 
 const FIXES: { problem: string; fix: React.ReactNode }[] = [
   { problem: "The site still shows the login page", fix: "Check that the tab's address matches the cookie's site exactly, including www or no www, then import again." },

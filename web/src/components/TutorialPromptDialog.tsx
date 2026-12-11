@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowRight, BookOpen } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookOpen, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -9,15 +9,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { TUTORIAL_STEPS } from "@/pages/TutorialPage";
+import { cn } from "@/lib/utils";
 
-const DONE_KEY = "tutorial-done";
 const HIDE_PREFIX = "tutorial-prompt-hide:";
 
 function isPermanentlyHidden(username: string): boolean {
   try {
-    if (localStorage.getItem(`${HIDE_PREFIX}${username}`) === "1") return true;
-    const done = JSON.parse(localStorage.getItem(DONE_KEY) ?? "[]");
-    return Array.isArray(done) && done.length >= 6;
+    return localStorage.getItem(`${HIDE_PREFIX}${username}`) === "1";
   } catch {
     return false;
   }
@@ -26,63 +25,84 @@ function isPermanentlyHidden(username: string): boolean {
 export function TutorialPromptDialog({
   username,
   path,
-  onGoToTutorial,
 }: {
   username: string;
   path: string;
-  onGoToTutorial: () => void;
 }) {
+  const [step, setStep] = useState(0);
   const [dismissedSession, setDismissedSession] = useState(false);
   const [dontRemind, setDontRemind] = useState(false);
 
   useEffect(() => {
+    setStep(0);
     setDismissedSession(false);
     setDontRemind(false);
   }, [username]);
 
   const hidden = !username || path === "/tutorial" || dismissedSession || isPermanentlyHidden(username);
+  const total = TUTORIAL_STEPS.length;
+  const current = TUTORIAL_STEPS[step]!;
+  const isLast = step === total - 1;
 
-  function close(goToTutorial: boolean) {
-    if (dontRemind && username) {
+  function close(completed: boolean) {
+    if ((dontRemind || completed) && username) {
       try {
         localStorage.setItem(`${HIDE_PREFIX}${username}`, "1");
       } catch {
-        // ignore storage quota errors
+        // ignore storage errors
       }
     }
     setDismissedSession(true);
-    if (goToTutorial) onGoToTutorial();
   }
 
   return (
     <Dialog open={!hidden} onOpenChange={(next) => { if (!next) close(false); }}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <div className="mb-1 flex items-center gap-2.5">
-            <span className="grid size-9 shrink-0 place-content-center rounded-xl bg-accent text-brand">
-              <BookOpen className="size-4" />
-            </span>
-            <DialogTitle>Follow the tutorial first</DialogTitle>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <span className="grid size-9 shrink-0 place-content-center rounded-xl bg-accent text-brand">
+                <BookOpen className="size-4" />
+              </span>
+              <div>
+                <DialogTitle>Quick tutorial</DialogTitle>
+                <p className="text-xs text-muted-foreground">
+                  Step {step + 1} of {total}
+                </p>
+              </div>
+            </div>
           </div>
           <DialogDescription>
-            New here? Follow our quick 6-step guide so you know how to install Cookie-Editor and paste copied JSON cookies into your browser.
+            Follow these steps to use scraped cookies in your browser. You can skip anytime or reopen Tutorial from the menu.
           </DialogDescription>
         </DialogHeader>
 
-        <ol className="flex flex-col gap-2 rounded-2xl border border-border/70 bg-surface/70 p-4 text-sm">
-          <li className="flex items-start gap-2.5">
-            <span className="grid size-5 shrink-0 place-content-center rounded-full bg-brand text-[11px] font-semibold text-brand-foreground">1</span>
-            <span>Install the Cookie-Editor extension in your browser.</span>
-          </li>
-          <li className="flex items-start gap-2.5">
-            <span className="grid size-5 shrink-0 place-content-center rounded-full bg-brand text-[11px] font-semibold text-brand-foreground">2</span>
-            <span>Open Apps, click Get on an item, then click Copy JSON.</span>
-          </li>
-          <li className="flex items-start gap-2.5">
-            <span className="grid size-5 shrink-0 place-content-center rounded-full bg-brand text-[11px] font-semibold text-brand-foreground">3</span>
-            <span>Open the target site, paste the JSON into Import, and reload.</span>
-          </li>
-        </ol>
+        <div className="flex items-center gap-1.5" role="tablist" aria-label="Tutorial steps">
+          {TUTORIAL_STEPS.map((s, i) => (
+            <button
+              key={s.title}
+              type="button"
+              role="tab"
+              aria-selected={i === step}
+              aria-label={`Step ${i + 1}: ${s.title}`}
+              onClick={() => setStep(i)}
+              className={cn(
+                "h-1.5 flex-1 rounded-full transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                i <= step ? "bg-brand" : "bg-secondary hover:bg-border",
+              )}
+            />
+          ))}
+        </div>
+
+        <div className="rounded-2xl border border-border/70 bg-surface/70 p-4">
+          <div className="mb-2 flex items-center gap-2">
+            <span className="grid size-6 shrink-0 place-content-center rounded-full bg-brand text-xs font-semibold text-brand-foreground tabular-nums">
+              {step + 1}
+            </span>
+            <h3 className="text-sm font-semibold">{current.title}</h3>
+          </div>
+          <div className="text-sm leading-relaxed">{current.body}</div>
+        </div>
 
         <label className="flex cursor-pointer select-none items-center gap-2.5 text-sm text-muted-foreground hover:text-foreground">
           <input
@@ -95,12 +115,23 @@ export function TutorialPromptDialog({
         </label>
 
         <DialogFooter>
-          <Button type="button" variant="ghost" onClick={() => close(false)}>
+          <Button type="button" variant="ghost" className="sm:mr-auto" onClick={() => close(false)}>
             Skip
           </Button>
-          <Button type="button" onClick={() => close(true)}>
-            Start tutorial <ArrowRight className="size-4" />
-          </Button>
+          {step > 0 && (
+            <Button type="button" variant="outline" onClick={() => setStep((s) => s - 1)}>
+              <ArrowLeft className="size-4" /> Back
+            </Button>
+          )}
+          {isLast ? (
+            <Button type="button" onClick={() => close(true)}>
+              <Check className="size-4" /> Finish
+            </Button>
+          ) : (
+            <Button type="button" onClick={() => setStep((s) => s + 1)}>
+              Next <ArrowRight className="size-4" />
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

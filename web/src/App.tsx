@@ -155,7 +155,7 @@ export function App() {
     <ThemeContext.Provider value={theme}>
       <MeContext.Provider value={me}>
         <AppShell path={path} navigate={navigate} onLogout={handleLogout}>
-          <TutorialPromptDialog username={me.username} path={path} onGoToTutorial={() => navigate("/tutorial")} />
+          <TutorialPromptDialog username={me.username} path={path} />
           {page}
         </AppShell>
       </MeContext.Provider>
