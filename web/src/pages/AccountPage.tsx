@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ArrowLeft, Download, RefreshCw } from "lucide-react";
-import { api, type AccountDto } from "@/lib/api";
+import { ArrowLeft, Check, Copy, Download, RefreshCw } from "lucide-react";
+import { api, copyCookiesJson, type AccountDto } from "@/lib/api";
 import { StatusBadge } from "@/components/StatusBadge";
 import { AppsExplorer } from "@/components/AppsExplorer";
 import { PageHeader } from "@/components/PageHeader";
@@ -16,6 +16,8 @@ export function AccountPage({ accountId, onBack }: { accountId: string; onBack: 
   const isAdmin = useIsAdmin();
   const [account, setAccount] = useState<AccountDto | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function load() {
@@ -47,6 +49,20 @@ export function AccountPage({ accountId, onBack }: { accountId: string; onBack: 
     }
   }
 
+  async function handleCopy() {
+    if (!account) return;
+    setCopying(true);
+    try {
+      const ok = await copyCookiesJson(api.cookiesUrl(account.id), account.label);
+      if (ok) {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 2000);
+      }
+    } finally {
+      setCopying(false);
+    }
+  }
+
   const canExport = !!account && account.enabled && (account.status === "valid" || account.status === "expired");
   const left = account?.expiresAt ? account.expiresAt - Math.floor(Date.now() / 1000) : null;
 
@@ -65,6 +81,17 @@ export function AccountPage({ accountId, onBack }: { accountId: string; onBack: 
             <>
               <Button
                 variant="secondary"
+                disabled={!canExport || copying}
+                onClick={() => void handleCopy()}
+                aria-label="Copy session cookie JSON"
+                title="Copy this account's own session as Cookie-Editor JSON"
+              >
+                {copied ? <Check className="size-4 text-brand" /> : <Copy className="size-4" />}
+                <span className="hidden sm:inline">{copied ? "Copied" : "Copy JSON"}</span>
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
                 disabled={!canExport}
                 onClick={() => {
                   if (!account) return;
@@ -75,7 +102,6 @@ export function AccountPage({ accountId, onBack }: { accountId: string; onBack: 
                 title="Download this account's own session as cookie.json"
               >
                 <Download className="size-4" />
-                <span className="hidden sm:inline">cookie.json</span>
               </Button>
               <Button variant="outline" disabled={refreshing || !account?.enabled} onClick={() => void handleRefresh()} aria-label="Sign in again" title="Sign in again now">
                 <RefreshCw className={cn("size-4", refreshing && "animate-spin")} />

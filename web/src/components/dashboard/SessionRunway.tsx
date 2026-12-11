@@ -103,14 +103,13 @@ export function SessionRunway({ accounts, onOpenAccount }: { accounts: AccountDt
                       <span
                         className="runway-bar absolute left-0 top-1/2 h-3 -translate-y-1/2 rounded-r-full"
                         data-urgency={u}
-                        style={{ width: `max(6px, ${(r.left / windowSec) * 100}%)`, animationDelay: `${Math.min(i, 8) * 40}ms` }}
+                        style={{ width: `max(6px, ${Math.min(100, (r.left / windowSec) * 100)}%)`, animationDelay: `${Math.min(i, 8) * 40}ms` }}
                       />
                     </>
                   ) : (
                     <span
                       className={cn(
                         "absolute inset-y-0 left-0 right-0 flex items-center truncate rounded-md border border-dashed px-2.5 text-xs",
-                        r.tone === "destructive" && "border-destructive/40 bg-destructive/5 text-destructive",
                         r.tone === "warning" && "border-warning-foreground/30 bg-warning/30 text-warning-foreground",
                         r.tone === "muted" && "border-border text-muted-foreground",
                       )}

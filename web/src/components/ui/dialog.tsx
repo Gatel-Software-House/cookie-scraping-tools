@@ -34,7 +34,7 @@ function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-5 rounded-3xl bg-card p-6 text-card-foreground shadow-raised ring-1 ring-border/60 outline-none data-[state=open]:animate-pop-in data-[state=closed]:animate-pop-out",
+          "fixed left-1/2 top-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-5 overflow-y-auto rounded-3xl bg-card p-6 text-card-foreground shadow-raised ring-1 ring-border/60 outline-none *:min-w-0 data-[state=open]:animate-pop-in data-[state=closed]:animate-pop-out",
           className
         )}
         {...props}
@@ -62,7 +62,7 @@ function DialogFooter({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="dialog-footer"
-      className={cn("flex flex-col-reverse gap-2 sm:flex-row sm:justify-end", className)}
+      className={cn("flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end", className)}
       {...props}
     />
   )

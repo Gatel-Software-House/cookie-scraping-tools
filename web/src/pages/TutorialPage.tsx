@@ -26,14 +26,15 @@ const STEPS: { title: string; body: React.ReactNode }[] = [
     ),
   },
   {
-    title: "Fetch and download the cookies",
+    title: "Fetch and copy the cookies",
     body: (
       <>
         <p>
           Go to <strong>Apps</strong>, pick the app you need (for example Netflix or ChatGPT), then click <Badge variant="secondary">Get</Badge> on an item.
         </p>
         <p className="mt-2 text-muted-foreground">
-          When it succeeds, click <strong>cookie.json</strong> on the same row. The file lands in your Downloads folder; this is what you import.
+          When it succeeds, click <strong>Copy JSON</strong> on the same row. The Cookie-Editor JSON goes straight to your clipboard with a confirmation
+          notification — no file download needed. (You can still use the download icon next to it if you prefer a <code>cookie.json</code> file.)
         </p>
       </>
     ),
@@ -57,7 +58,8 @@ const STEPS: { title: string; body: React.ReactNode }[] = [
             Click <strong>Import</strong> (the arrow pointing in, in the bottom row).
           </li>
           <li>
-            Choose the downloaded <code>cookie.json</code> file, or open it in Notepad, copy everything and paste it into the box.
+            Paste the copied JSON directly into the box (<kbd className="rounded border border-border px-1 text-xs">Ctrl V</kbd> /{" "}
+            <kbd className="rounded border border-border px-1 text-xs">Cmd V</kbd>), or upload a downloaded <code>cookie.json</code> file.
           </li>
           <li>
             Click <strong>Import</strong> again to confirm.
@@ -89,10 +91,10 @@ const STEPS: { title: string; body: React.ReactNode }[] = [
 const FIXES: { problem: string; fix: React.ReactNode }[] = [
   { problem: "The site still shows the login page", fix: "Check that the tab's address matches the cookie's site exactly, including www or no www, then import again." },
   { problem: "Get fails with a limit message", fix: "Some apps allow only a few fetches a day. Wait and try later, or use another item of the same app." },
-  { problem: "It worked before but stopped", fix: "Cookies expire. Click Refresh on the item in Apps to fetch new ones, then import the new file." },
+  { problem: "It worked before but stopped", fix: "Cookies expire. Click Refresh on the item in Apps to fetch new ones, then click Copy JSON and import again." },
   {
     problem: "I need the whole account's session, not one app",
-    fix: "Admins can download the account's own session with cookie.json on the Dashboard. It is separate from per-app cookies.",
+    fix: "Admins can copy the account's own session with Copy JSON on the Dashboard (or download cookie.json). It is separate from per-app cookies.",
   },
 ];
 

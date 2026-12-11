@@ -4,6 +4,7 @@ import { now, logRun } from "./db.js";
 import { getAccount, latestCookies, listAccounts, markStatus, syncAccountsFromEnv, type AccountRow } from "./accounts.js";
 import { checkSessionAlive, closeBrowser } from "./portal.js";
 import { noteRateLimit, rateLimitRemainingSec, refreshAccount } from "./refresh.js";
+import { getAccountCheckIntervalSec } from "./settings.js";
 
 assertWorkerConfig();
 syncAccountsFromEnv();
@@ -77,14 +78,13 @@ async function tick() {
   }
   tickRunning = true;
   try {
-    // Daftar dibaca ulang setiap tick, supaya akun yang ditambah/dinonaktifkan
-    // dari dashboard langsung berlaku tanpa restart worker.
     const nowSec = now();
+    const checkIntervalSec = getAccountCheckIntervalSec();
     const due = listAccounts().filter((acc) => {
       if (inFlight.has(acc.id)) return false;
       if (acc.status === "refreshing") return false;
       if (acc.next_attempt_at && acc.next_attempt_at > nowSec) return false;
-      const dueForCheck = !acc.last_checked_at || nowSec - acc.last_checked_at >= config.worker.checkIntervalSec;
+      const dueForCheck = !acc.last_checked_at || nowSec - acc.last_checked_at >= checkIntervalSec;
       const nearExpiry = acc.expires_at !== null && acc.expires_at - nowSec <= config.worker.refreshBeforeSec;
       const neverLoggedIn = !acc.last_refreshed_at;
       return dueForCheck || nearExpiry || neverLoggedIn;

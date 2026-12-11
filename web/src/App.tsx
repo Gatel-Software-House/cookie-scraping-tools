@@ -116,11 +116,11 @@ export function App() {
   let page: React.ReactNode;
   if (accountId) {
     page = <AccountPage accountId={accountId} onBack={() => navigate(accountReturnTo)} />;
-  } else if (path === "/akun" && isAdmin) {
+  } else if (path === "/accounts" && isAdmin) {
     page = (
       <AccountsPage
         onOpenAccount={(id) => {
-          setAccountReturnTo("/akun");
+          setAccountReturnTo("/accounts");
           navigate(`/accounts/${encodeURIComponent(id)}`);
         }}
       />
@@ -145,7 +145,7 @@ export function App() {
           navigate(`/accounts/${encodeURIComponent(id)}`);
         }}
         onOpenLogs={() => navigate("/logs")}
-        onOpenAccounts={() => navigate("/akun")}
+        onOpenAccounts={() => navigate("/accounts")}
       />
     );
   }

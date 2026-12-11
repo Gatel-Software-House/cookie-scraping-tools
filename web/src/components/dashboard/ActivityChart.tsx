@@ -49,8 +49,7 @@ export function ActivityChart({ runs }: { runs: RunDto[] }) {
   const { buckets, max, totalOk, totalFail } = useMemo(() => {
     const buckets = bucketize(runs, range);
     const peak = Math.max(1, ...buckets.map((b) => b.ok + b.fail));
-    // Batas atas sumbu dibulatkan supaya garis bantu jatuh di angka bulat.
-    const step = peak <= 4 ? 2 : peak <= 10 ? 2 : peak <= 25 ? 5 : peak <= 50 ? 10 : Math.ceil(peak / 50) * 10;
+    const step = peak <= 10 ? 2 : peak <= 20 ? 4 : peak <= 50 ? 10 : Math.ceil(peak / 50) * 10;
     return {
       buckets,
       max: Math.ceil(peak / step) * step,
@@ -114,18 +113,17 @@ export function ActivityChart({ runs }: { runs: RunDto[] }) {
         <div aria-hidden className="pointer-events-none absolute inset-0 bottom-5 flex flex-col justify-between">
           {[max, max / 2, 0].map((v) => (
             <div key={v} className="flex items-center gap-2">
-              <span className="w-5 shrink-0 text-right text-[10px] tabular-nums text-muted-foreground">{v}</span>
+              <span className="w-7 shrink-0 text-right text-[10px] tabular-nums text-muted-foreground">{v}</span>
               <span className={cn("h-px flex-1", v === 0 ? "bg-border" : "bg-border/50")} />
             </div>
           ))}
         </div>
 
         {empty && (
-          <p className="absolute inset-x-7 top-1/2 -translate-y-[calc(50%+10px)] text-center text-sm text-muted-foreground">
+          <p className="absolute left-9 right-0 top-1/2 -translate-y-[calc(50%+10px)] text-center text-sm text-muted-foreground">
             No worker runs {phrase}.
             {range === "24h" && runs.length > 0 && (
               <>
-                {" "}
                 <button type="button" className="font-medium text-brand hover:underline" onClick={() => setRange("7d")}>
                   Show 7 days
                 </button>
@@ -134,7 +132,7 @@ export function ActivityChart({ runs }: { runs: RunDto[] }) {
           </p>
         )}
 
-        <div className={cn("relative ml-7 flex h-40 items-end pb-5", range === "24h" ? "gap-[3px]" : "gap-2")} onMouseLeave={() => setActive(null)}>
+        <div className={cn("relative ml-9 flex h-40 items-end pb-5", range === "24h" ? "gap-[3px]" : "gap-2")} onMouseLeave={() => setActive(null)}>
           {buckets.map((b, i) => {
             const total = b.ok + b.fail;
             const isActive = active === i;
@@ -159,11 +157,11 @@ export function ActivityChart({ runs }: { runs: RunDto[] }) {
                     {b.ok > 0 && <span className={cn("w-full bg-brand", active !== null && !isActive && "opacity-45")} style={{ flexGrow: b.ok }} />}
                   </span>
                 )}
-                {(i % tickEvery === 0 || last) && (
+                {((range === "24h" ? i % tickEvery === 0 && i <= buckets.length - 5 : true) || last) && (
                   <span
                     className={cn(
                       "absolute -bottom-5 whitespace-nowrap text-[10px] tabular-nums text-muted-foreground",
-                      range === "24h" ? (last ? "right-0" : "left-0") : "inset-x-0 text-center",
+                      last ? "right-0" : i === 0 ? "left-0" : range === "24h" ? "left-0" : "left-1/2 -translate-x-1/2",
                     )}
                   >
                     {range === "24h" ? (last ? "Now" : clock(b.from)) : last ? "Today" : day(b.from)}

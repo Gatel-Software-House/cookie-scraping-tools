@@ -97,7 +97,7 @@ export function AccountFormDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{editing ? "Edit account" : "Add login account"}</DialogTitle>
           <DialogDescription>
@@ -106,7 +106,7 @@ export function AccountFormDialog({
               : "The worker signs in with these credentials automatically. The password is stored encrypted."}
           </DialogDescription>
         </DialogHeader>
-        <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-4">
+        <form onSubmit={(e) => void submit(e)} className="flex min-w-0 flex-col gap-4">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="acc-label">Label (optional)</Label>
             <Input
@@ -142,7 +142,7 @@ export function AccountFormDialog({
             />
           </div>
           <label className="flex items-center justify-between gap-3 rounded-xl border border-border/70 px-3 py-2.5">
-            <span className="flex flex-col">
+            <span className="flex min-w-0 flex-col">
               <span className="text-sm font-medium">Enabled</span>
               <span className="text-xs text-muted-foreground">Disabled accounts are skipped by the worker and by backup.</span>
             </span>
@@ -150,9 +150,9 @@ export function AccountFormDialog({
           </label>
           <DialogFooter>
             {editing && account?.source === "ui" && (
-              <div className="mr-auto">
+              <div className="sm:mr-auto">
                 {confirmDelete ? (
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => void remove()}>
                       Confirm delete
                     </Button>

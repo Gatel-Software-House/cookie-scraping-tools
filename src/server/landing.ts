@@ -75,25 +75,25 @@ const NAV = [
 
 const STATIC_FACTS: [value: string, label: string][] = [
   ["24/7", "Background worker keeps sessions alive"],
-  ["1 click", "From dashboard to cookie.json"],
+  ["1 click", "Copy Cookie-Editor JSON to clipboard"],
   ["AES-256", "GCM encryption for every cookie"],
 ];
 
 const STEPS: [title: string, text: string][] = [
   ["Admin connects accounts", "The provider accounts are added once by the administrator."],
-  ["Worker signs in", "Each account is signed in and its cookies are scraped and encrypted."],
-  ["You pick and download", "Open an account or app in the dashboard and fetch a fresh cookie.json."],
-  ["Import and go", "Import the file with Cookie-Editor on the target website and reload."],
+  ["Worker scrapes cookies", "Each account is signed in and its session cookies are scraped and encrypted."],
+  ["You pick and copy", "Open an account or app in the dashboard and click Copy JSON to copy to your clipboard."],
+  ["Paste and go", "Open Cookie-Editor on the target website, paste the JSON from your clipboard, and reload."],
 ];
 
 const PAGES: [icon: keyof typeof PATHS, title: string, text: string][] = [
-  ["dashboard", "Dashboard", "Active sessions at a glance: expiry runway, status, pagination, and one-click export."],
-  ["key", "Akun", "Manage accounts, bulk import username|password, toggle status, and run session checks."],
+  ["dashboard", "Dashboard", "Active sessions at a glance: expiry runway, status, pagination, and one-click JSON copy."],
+  ["key", "Accounts", "Manage accounts, bulk import username|password, toggle status, and run session checks."],
   ["grid", "Apps", "Search accounts with a compact dropdown, browse app catalogs, and fetch cookies per item."],
   ["hardDrive", "CDN storage", "Upload and manage images, video, and audio assets linked to each portal account."],
-  ["scroll", "Logs", "Sign-ins, cookie downloads, and worker activity, filterable by IP address."],
+  ["scroll", "Logs", "Sign-ins, cookie access, and worker activity, filterable by IP address."],
   ["users", "Users", "Create users with an optional expiry date and set how long a session lasts."],
-  ["book", "Tutorial", "A step-by-step guide to importing cookies with Cookie-Editor."],
+  ["book", "Tutorial", "A step-by-step guide to pasting copied cookies into Cookie-Editor."],
 ];
 
 const SECURITY = [
@@ -102,7 +102,7 @@ const SECURITY = [
   "Session lifetime is adjustable from 1 to 1,440 minutes",
   "Signing in again ends the previous session immediately",
   "Five failed sign-ins lock that IP address for 15 minutes",
-  "Every sign-in and cookie download is logged with IP and device",
+  "Every sign-in and cookie access is logged with IP and device",
 ];
 
 const MINI_FEATURES: [icon: keyof typeof PATHS, title: string, text: string][] = [
@@ -118,7 +118,7 @@ const MINI_FEATURES: [icon: keyof typeof PATHS, title: string, text: string][] =
 function dashboardMock(): string {
   const menu: [id: string, ic: keyof typeof PATHS, label: string][] = [
     ["dashboard", "dashboard", "Dashboard"],
-    ["akun", "key", "Akun"],
+    ["accounts", "key", "Accounts"],
     ["apps", "grid", "Apps"],
     ["cdn", "hardDrive", "CDN storage"],
     ["logs", "scroll", "Logs"],
@@ -139,7 +139,7 @@ function dashboardMock(): string {
   const activity: [boolean, string, string, string][] = [
     [true, "acc-1", "login — 2 cookies, refreshed", "2m"],
     [true, "acc-2", "apps-sync — 79 apps, 437 items", "4m"],
-    [true, "acc-1", "item-fetch — cookie.json downloaded", "5m"],
+    [true, "acc-1", "item-fetch — cookie JSON copied", "5m"],
   ];
   const head = (title: string, sub: string, btn: string) => `<div class="m-head">
     <div><b>${title}</b><small>${sub}</small></div>
@@ -196,7 +196,7 @@ function dashboardMock(): string {
                 <span class="m-hide m-muted">${checked}</span>
                 <span class="m-hide m-muted">${ends}</span>
                 <span class="m-hide">${apps} apps</span>
-                <span class="m-right"><i class="m-mini">${icon("refresh", 10)}</i><i class="m-export">cookie.json</i></span>
+                <span class="m-right"><i class="m-mini">${icon("refresh", 10)}</i><i class="m-export">Copy JSON</i></span>
               </div>`,
                 )
                 .join("")}
@@ -233,8 +233,8 @@ function dashboardMock(): string {
         </div>
       </div>
 
-      <div class="m-pane" data-mock-pane="akun" hidden>
-        ${head("Akun", "11 active · 2 attention · 1 pending", `${icon("key", 12)}<span>Bulk add</span>`)}
+      <div class="m-pane" data-mock-pane="accounts" hidden>
+        ${head("Accounts", "11 active · 2 attention · 1 pending", `${icon("key", 12)}<span>Bulk add</span>`)}
         <div class="m-body">
           <div class="m-card">
             <div class="m-card-h">
@@ -314,7 +314,7 @@ function dashboardMock(): string {
           <div class="m-card">
             <div class="m-card-h"><div class="m-pills"><i class="on">Sign-ins</i><i>Cookie access</i><i>Worker</i></div><span class="m-search">Filter IP…</span></div>
             <div class="m-act"><span class="m-dot ok"></span><b>admin</b><span class="m-muted">Signed in · 10.0.14.•</span><span class="m-time">1m ago</span></div>
-            <div class="m-act"><span class="m-dot ok"></span><b>member1</b><span class="m-muted">Downloaded Streaming cookie.json · 10.0.22.•</span><span class="m-time">4m ago</span></div>
+            <div class="m-act"><span class="m-dot ok"></span><b>member1</b><span class="m-muted">Copied Streaming cookie JSON · 10.0.22.•</span><span class="m-time">4m ago</span></div>
             <div class="m-act"><span class="m-dot err"></span><b>unknown</b><span class="m-muted">Failed sign-in · 192.168.•.•</span><span class="m-time">11m ago</span></div>
           </div>
         </div>
@@ -337,8 +337,8 @@ function dashboardMock(): string {
         <div class="m-body">
           <div class="m-grid2">
             <div class="m-card"><b>1. Install Cookie-Editor</b><span class="m-muted">Available for Chrome, Edge, and Firefox.</span></div>
-            <div class="m-card"><b>2. Export cookie.json</b><span class="m-muted">Pick an active account or app slot and click Download.</span></div>
-            <div class="m-card"><b>3. Import &amp; reload</b><span class="m-muted">Open the target site, paste or import JSON, and refresh.</span></div>
+            <div class="m-card"><b>2. Copy JSON</b><span class="m-muted">Pick an active account or app slot and click Copy JSON to copy to clipboard.</span></div>
+            <div class="m-card"><b>3. Paste &amp; reload</b><span class="m-muted">Open the target site, paste JSON into Cookie-Editor, and refresh.</span></div>
             <div class="m-card"><b>4. Always fresh</b><span class="m-muted">Background worker re-authenticates before expiry.</span></div>
           </div>
         </div>
@@ -373,14 +373,14 @@ function features(): string {
   ];
   const logs: [string, string, string, boolean][] = [
     ["Sign-in", "admin · Chrome on Windows", "just now", true],
-    ["Cookie download", "user1 · Account 1", "3m ago", true],
+    ["Cookie copy", "user1 · Account 1", "3m ago", true],
     ["Sign-in", "unknown · wrong password", "12m ago", false],
   ];
   return `<div class="bento">
     <article class="card wide reveal">
       <span class="ficon">${icon("zap")}</span>
       <h3>Always-fresh sessions</h3>
-      <p>A background worker checks every account and signs in again before its session expires, so the cookies you download are never stale.</p>
+      <p>A background worker checks every account and signs in again before its session expires, so the cookies you copy are never stale.</p>
       <div class="viz sessions">
         ${sessionRows
           .map(
@@ -393,9 +393,9 @@ function features(): string {
     </article>
     <article class="card reveal" style="--d:80ms">
       <span class="ficon">${icon("download")}</span>
-      <h3>One-click export</h3>
-      <p>Download cookies as Cookie-Editor JSON, ready to import.</p>
-      <pre class="code" aria-label="Example cookie.json">${JSON_SNIPPET}</pre>
+      <h3>One-click JSON copy</h3>
+      <p>Copy cookies as Cookie-Editor JSON straight to your clipboard, or download cookie.json.</p>
+      <pre class="code" aria-label="Example Cookie-Editor JSON">${JSON_SNIPPET}</pre>
     </article>
     <article class="card reveal">
       <span class="ficon">${icon("grid")}</span>
@@ -432,7 +432,7 @@ function features(): string {
     <article class="card wide reveal">
       <span class="ficon">${icon("scroll")}</span>
       <h3>Complete access history</h3>
-      <p>Know who signed in and who downloaded what, with time, IP address, and device.</p>
+      <p>Know who signed in and who copied or downloaded what, with time, IP address, and device.</p>
       <ul class="viz logs">
         ${logs
           .map(
@@ -842,6 +842,18 @@ export function renderLanding(base: string, fonts: LandingFonts = {}, signedIn =
     "@type": "FAQPage",
     mainEntity: FAQ.map(([q, a]) => ({ "@type": "Question", name: q, acceptedAnswer: { "@type": "Answer", text: a } })),
   });
+  const howToLd = jsonLd({
+    "@context": "https://schema.org",
+    "@type": "HowTo",
+    name: "How to scrape and import session cookies with Cookie Scraping Tools",
+    description: DESCRIPTION,
+    step: STEPS.map(([name, text], i) => ({
+      "@type": "HowToStep",
+      position: i + 1,
+      name,
+      text,
+    })),
+  });
   const fontFace = (family: string, url?: string) =>
     url
       ? `@font-face{font-family:"${family}";font-style:normal;font-display:swap;font-weight:100 900;src:url("${esc(url)}") format("woff2")}`
@@ -869,7 +881,7 @@ export function renderLanding(base: string, fonts: LandingFonts = {}, signedIn =
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <script>document.documentElement.classList.add("js")</script>
     ${headTags(base, "/")}
-    ${jsonLd({ "@context": "https://schema.org", "@type": "WebSite", name: NAME, url: `${base}/` })}
+    ${howToLd}
     ${faqLd}
     ${preload(fonts.sans)}
     <style>${fontFace("Geist Variable", fonts.sans)}${fontFace("Geist Mono Variable", fonts.mono)}${CSS}</style>
@@ -891,7 +903,7 @@ export function renderLanding(base: string, fonts: LandingFonts = {}, signedIn =
 
     <main id="main">
       <section class="hero wrap">
-        <h1 class="hero-in">Fresh session cookies, <span class="shine">ready to import.</span></h1>
+        <h1 class="hero-in">Automated <span class="shine">Cookie Scraping,</span> ready to paste.</h1>
         <p class="lead hero-in d1">${esc(DESCRIPTION)}</p>
         <div class="cta hero-in d2">
           ${heroCta}
@@ -899,7 +911,7 @@ export function renderLanding(base: string, fonts: LandingFonts = {}, signedIn =
         </div>
         <ul class="ticks hero-in d3">
           <li>${icon("check", 16)}Automatic re-login</li>
-          <li>${icon("check", 16)}Cookie-Editor JSON</li>
+          <li>${icon("check", 16)}1-click Copy JSON</li>
           <li>${icon("check", 16)}AES-256-GCM encryption</li>
         </ul>
 
@@ -917,8 +929,8 @@ export function renderLanding(base: string, fonts: LandingFonts = {}, signedIn =
 
       <section class="block wrap" id="features" aria-labelledby="features-h">
         <span class="eyebrow reveal">Features</span>
-        <h2 id="features-h" class="reveal">Everything you need to keep cookies fresh</h2>
-        <p class="sub reveal">The worker does the tedious part in the background. You open the dashboard and download.</p>
+        <h2 id="features-h" class="reveal">Everything you need for automated cookie scraping</h2>
+        <p class="sub reveal">The worker handles cookie scraping in the background. You open the dashboard and copy.</p>
         ${features()}
       </section>
 
@@ -936,7 +948,7 @@ export function renderLanding(base: string, fonts: LandingFonts = {}, signedIn =
 
       <section class="block wrap" id="how" aria-labelledby="how-h">
         <span class="eyebrow reveal">How it works</span>
-        <h2 id="how-h" class="reveal">From account to browser in four steps</h2>
+        <h2 id="how-h" class="reveal">How cookie scraping works in four steps</h2>
         <p class="sub reveal">Set up once. After that, fresh cookies are always one click away.</p>
         <ol class="steps">
           ${STEPS.map(
@@ -980,7 +992,7 @@ export function renderLanding(base: string, fonts: LandingFonts = {}, signedIn =
       <section class="wrap">
         <div class="final reveal">
           <h2>Ready for fresh cookies?</h2>
-          <p>Sign in with the account your administrator gave you and download your first cookie.json in seconds.</p>
+          <p>Sign in with the account your administrator gave you and copy your first Cookie-Editor JSON in seconds.</p>
           <div class="cta">
             ${finalCta}
             <a class="btn ghost" href="#how">See how it works</a>

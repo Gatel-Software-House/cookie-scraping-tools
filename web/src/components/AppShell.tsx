@@ -15,7 +15,7 @@ import { toast } from "@/lib/toast";
 
 const NAV = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, match: (p: string) => p === "/dashboard" || p === "/" || p.startsWith("/accounts/") },
-  { to: "/akun", label: "Akun", icon: KeyRound, match: (p: string) => p === "/akun", adminOnly: true },
+  { to: "/accounts", label: "Accounts", icon: KeyRound, match: (p: string) => p === "/accounts", adminOnly: true },
   { to: "/apps", label: "Apps", icon: LayoutGrid, match: (p: string) => p.startsWith("/apps") },
   { to: "/cdn", label: "CDN storage", icon: HardDrive, match: (p: string) => p.startsWith("/cdn") },
   { to: "/logs", label: "Logs", icon: ScrollText, match: (p: string) => p === "/logs", adminOnly: true },

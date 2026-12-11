@@ -30,3 +30,23 @@ export function setSessionTtlSec(sec: number): number {
   setKv(KEY, String(ttl));
   return ttl;
 }
+
+/** Batas jeda cek/auto-fetch akun oleh worker (menit: 1 .. 1440). */
+export const ACCOUNT_CHECK_MIN_SEC = 60;
+export const ACCOUNT_CHECK_MAX_SEC = 24 * 60 * 60;
+
+const CHECK_INTERVAL_KEY = "account_check_interval_sec";
+
+const clampCheck = (sec: number) => Math.min(Math.max(Math.floor(sec), ACCOUNT_CHECK_MIN_SEC), ACCOUNT_CHECK_MAX_SEC);
+
+export function getAccountCheckIntervalSec(): number {
+  const stored = getKv(CHECK_INTERVAL_KEY);
+  if (stored && Number.isFinite(Number(stored))) return clampCheck(Number(stored));
+  return config.worker.checkIntervalSec;
+}
+
+export function setAccountCheckIntervalSec(sec: number): number {
+  const intervalSec = clampCheck(sec);
+  setKv(CHECK_INTERVAL_KEY, String(intervalSec));
+  return intervalSec;
+}

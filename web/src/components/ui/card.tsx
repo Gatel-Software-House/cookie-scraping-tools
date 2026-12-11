@@ -14,7 +14,7 @@ function Card({
       data-slot="card"
       data-variant={variant}
       className={cn(
-        "group/card flex flex-col gap-5 rounded-2xl py-5",
+        "group/card flex min-w-0 flex-col gap-5 rounded-2xl py-5",
         variant === "default" &&
           "bg-card text-card-foreground shadow-panel ring-1 ring-border/60",
         variant === "inset" && "bg-surface text-foreground ring-1 ring-border/70",

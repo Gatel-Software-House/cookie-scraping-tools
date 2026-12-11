@@ -25,7 +25,16 @@ import {
   usernameProblem,
   type Principal,
 } from "./users.js";
-import { SESSION_TTL_MAX_SEC, SESSION_TTL_MIN_SEC, getSessionTtlSec, setSessionTtlSec } from "./settings.js";
+import {
+  ACCOUNT_CHECK_MAX_SEC,
+  ACCOUNT_CHECK_MIN_SEC,
+  SESSION_TTL_MAX_SEC,
+  SESSION_TTL_MIN_SEC,
+  getAccountCheckIntervalSec,
+  getSessionTtlSec,
+  setAccountCheckIntervalSec,
+  setSessionTtlSec,
+} from "./settings.js";
 import {
   MAX_ACCOUNTS,
   accountByEmail,
@@ -233,6 +242,23 @@ app.put<{ Body: { ttlSec?: unknown } }>("/api/settings/session", async (req, rep
   const ttlSec = setSessionTtlSec(raw);
   logAccess(req, "settings-change", { ok: true, message: `Session lifetime changed to ${ttlSec}s (new logins only)` });
   return { ttlSec };
+});
+
+app.get("/api/settings/worker", async () => ({
+  checkIntervalSec: getAccountCheckIntervalSec(),
+  minSec: ACCOUNT_CHECK_MIN_SEC,
+  maxSec: ACCOUNT_CHECK_MAX_SEC,
+}));
+
+app.put<{ Body: { checkIntervalSec?: unknown } }>("/api/settings/worker", async (req, reply) => {
+  const raw = Number(req.body?.checkIntervalSec);
+  if (!Number.isFinite(raw) || raw < ACCOUNT_CHECK_MIN_SEC || raw > ACCOUNT_CHECK_MAX_SEC) {
+    reply.code(400);
+    return { error: `Check interval must be between ${ACCOUNT_CHECK_MIN_SEC} and ${ACCOUNT_CHECK_MAX_SEC} seconds` };
+  }
+  const checkIntervalSec = setAccountCheckIntervalSec(raw);
+  logAccess(req, "settings-change", { ok: true, message: `Auto-check interval changed to ${Math.round(checkIntervalSec / 60)}m` });
+  return { checkIntervalSec };
 });
 
 // ---------- manajemen user (khusus admin) ----------

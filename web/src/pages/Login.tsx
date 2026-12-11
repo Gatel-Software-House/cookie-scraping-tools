@@ -10,7 +10,7 @@ import { APP_NAME, Logo } from "@/components/Logo";
 
 const HIGHLIGHTS = [
   { icon: Zap, title: "Always-fresh sessions", text: "Accounts are signed in again before their cookies expire." },
-  { icon: KeyRound, title: "One-click export", text: "Download cookies as Cookie-Editor JSON, ready to import." },
+  { icon: KeyRound, title: "One-click JSON copy", text: "Copy cookies as Cookie-Editor JSON straight to your clipboard, ready to paste." },
   { icon: ShieldCheck, title: "Encrypted at rest", text: "Every cookie is stored with AES-256-GCM." },
 ];
 
@@ -91,8 +91,7 @@ export function Login({ onSuccess, notice }: { onSuccess: (me: MeDto) => void; n
             <span className="login-gradient-text">ready to import.</span>
           </h1>
           <p className="mx-auto mt-5 hidden max-w-xl text-pretty sm:block text-base text-white/70 sm:text-lg lg:mx-0">
-            {APP_NAME} keeps your accounts signed in, scrapes their cookies, and hands them to you as a file your browser
-            can import in seconds.
+            {APP_NAME} keeps your accounts signed in, scrapes their cookies, and lets you copy Cookie-Editor JSON to your clipboard in seconds.
           </p>
           <ul className="mt-9 hidden gap-4 lg:grid">
             {HIGHLIGHTS.map(({ icon: Icon, title, text }) => (

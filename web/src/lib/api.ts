@@ -1,3 +1,6 @@
+import { toast } from "./toast";
+import { plural } from "./utils";
+
 export interface AccountDto {
   id: string;
   label: string;
@@ -226,6 +229,12 @@ export interface SessionSettingsDto {
   maxSec: number;
 }
 
+export interface WorkerSettingsDto {
+  checkIntervalSec: number;
+  minSec: number;
+  maxSec: number;
+}
+
 export interface UserDto {
   id: number;
   username: string;
@@ -317,6 +326,9 @@ export const api = {
   sessionSettings: () => req<SessionSettingsDto>("/api/settings/session"),
   setSessionTtl: (ttlSec: number) =>
     req<{ ttlSec: number }>("/api/settings/session", { method: "PUT", body: JSON.stringify({ ttlSec }) }),
+  workerSettings: () => req<WorkerSettingsDto>("/api/settings/worker"),
+  setWorkerCheckInterval: (checkIntervalSec: number) =>
+    req<{ checkIntervalSec: number }>("/api/settings/worker", { method: "PUT", body: JSON.stringify({ checkIntervalSec }) }),
   logout: () => req<{ ok: true }>("/api/logout", { method: "POST" }),
   accounts: () => req<AccountDto[]>("/api/accounts"),
   account: (accountId: string) => req<AccountDto>(`/api/accounts/${accountId}`),
@@ -419,3 +431,40 @@ export const api = {
   cookiesUrl: (accountId: string) => `/api/accounts/${accountId}/cookies.json`,
   itemCookiesUrl: (accountId: string, itemId: string) => `/api/accounts/${accountId}/items/${encodeURIComponent(itemId)}/cookies.json`,
 };
+
+async function writeClipboard(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    if (!ok) throw new Error("Clipboard access was blocked by your browser.");
+  }
+}
+
+/** Fetch Cookie-Editor JSON, format as indented JSON, and copy directly to clipboard with toast feedback. */
+export async function copyCookiesJson(url: string, label: string): Promise<boolean> {
+  try {
+    const res = await fetch(url, { credentials: "include" });
+    if (!res.ok) {
+      if (res.status === 401) window.dispatchEvent(new Event("unauthorized"));
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error ?? `HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    await writeClipboard(JSON.stringify(data, null, 2));
+    const count = Array.isArray(data) ? data.length : 0;
+    toast.success("Cookies copied to clipboard", `${label} · ${plural(count, "cookie")} JSON ready to paste`);
+    return true;
+  } catch (e) {
+    toast.error("Could not copy cookies", (e as Error).message);
+    return false;
+  }
+}

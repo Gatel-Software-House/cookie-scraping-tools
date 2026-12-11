@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Download, ListPlus, Pencil, RefreshCw, UserPlus } from "lucide-react";
+import { Check, Clock, Copy, Download, ListPlus, Pencil, RefreshCw, UserPlus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -13,21 +13,110 @@ import { PAGE_SIZE, Pagination, pageCountOf } from "@/components/Pagination";
 import { StatusBadge } from "@/components/StatusBadge";
 import { SearchField, SegmentedFilter } from "@/components/filters";
 import { fullDate, nowSec, timeAgo, untilText } from "@/components/dashboard/time";
-import { api, type AccountDto } from "@/lib/api";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { api, copyCookiesJson, type AccountDto, type WorkerSettingsDto } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { cn, plural } from "@/lib/utils";
 
-type Filter = "all" | "active" | "attention" | "pending" | "disabled";
+type Filter = "all" | "active" | "attention" | "pending" | "no-session" | "disabled";
 
 const needsAttention = (a: AccountDto) => a.enabled && (a.status === "error" || a.status === "expired");
 const isPendingCheck = (a: AccountDto) => a.enabled && (a.status === "unknown" || a.status === "refreshing");
+const hasNoSession = (a: AccountDto) => !a.expiresAt;
 
 function matchesFilter(a: AccountDto, f: Filter) {
   if (f === "active") return a.enabled && a.status === "valid";
   if (f === "attention") return needsAttention(a);
   if (f === "pending") return isPendingCheck(a);
+  if (f === "no-session") return hasNoSession(a);
   if (f === "disabled") return !a.enabled;
   return true;
+}
+
+const minutesOf = (sec: number) => Math.max(1, Math.round(sec / 60));
+
+/** Pengaturan jeda cek / auto-fetch akun di background worker (lihat /api/settings/worker). */
+function AutoCheckSettingsCard() {
+  const [settings, setSettings] = useState<WorkerSettingsDto | null>(null);
+  const [minutes, setMinutes] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.workerSettings().then(
+      (s) => {
+        setSettings(s);
+        setMinutes(String(minutesOf(s.checkIntervalSec)));
+      },
+      (e: Error) => setLoadError(e.message),
+    );
+  }, []);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const { checkIntervalSec } = await api.setWorkerCheckInterval(Math.round(Number(minutes) * 60));
+      setSettings((s) => (s ? { ...s, checkIntervalSec } : s));
+      setMinutes(String(minutesOf(checkIntervalSec)));
+      toast.success("Auto-check interval saved", `Worker checks active accounts every ${plural(minutesOf(checkIntervalSec), "minute")}.`);
+    } catch (e) {
+      toast.error("Could not save", (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (loadError) return <p className="text-sm text-destructive">{loadError}</p>;
+  if (!settings) return <Skeleton className="h-32 w-full rounded-2xl" />;
+
+  const minMinutes = Math.max(1, Math.ceil(settings.minSec / 60));
+  const maxMinutes = Math.floor(settings.maxSec / 60);
+  const dirty = minutes !== String(minutesOf(settings.checkIntervalSec));
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Clock className="size-4 text-brand" /> Auto-check interval
+        </CardTitle>
+        <CardDescription>
+          How often the background worker checks each enabled account and re-fetches cookies if a session expired.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form onSubmit={(e) => void save(e)} className="flex flex-wrap items-end gap-3">
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="worker-check-min">Minutes</Label>
+            <Input
+              id="worker-check-min"
+              type="number"
+              min={minMinutes}
+              max={maxMinutes}
+              step={1}
+              className="w-28"
+              value={minutes}
+              onChange={(e) => setMinutes(e.target.value)}
+            />
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {[1, 5, 15, 30, 60].filter((m) => m >= minMinutes && m <= maxMinutes).map((m) => (
+              <Button key={m} type="button" size="sm" variant={Number(minutes) === m ? "secondary" : "ghost"} onClick={() => setMinutes(String(m))}>
+                {m < 60 ? `${m}m` : `${m / 60}h`}
+              </Button>
+            ))}
+          </div>
+          <Button type="submit" disabled={busy || !minutes || !dirty}>
+            {busy ? "Saving…" : "Save"}
+          </Button>
+          <p className="basis-full text-xs text-muted-foreground">
+            Between {minMinutes} and {maxMinutes} minutes. Takes effect on the next worker tick without restarting.
+          </p>
+        </form>
+      </CardContent>
+    </Card>
+  );
 }
 
 export function AccountsPage({ onOpenAccount }: { onOpenAccount: (id: string) => void }) {
@@ -37,6 +126,8 @@ export function AccountsPage({ onOpenAccount }: { onOpenAccount: (id: string) =>
   const [page, setPage] = useState(1);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [refreshingAll, setRefreshingAll] = useState(false);
+  const [copyingId, setCopyingId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [accountDialog, setAccountDialog] = useState<{ open: boolean; account: AccountDto | null }>({ open: false, account: null });
   const [bulkOpen, setBulkOpen] = useState(false);
@@ -74,6 +165,7 @@ export function AccountsPage({ onOpenAccount }: { onOpenAccount: (id: string) =>
       active: list.filter((a) => a.enabled && a.status === "valid").length,
       attention: list.filter(needsAttention).length,
       pending: list.filter(isPendingCheck).length,
+      noSession: list.filter(hasNoSession).length,
       disabled: list.filter((a) => !a.enabled).length,
     };
   }, [accounts]);
@@ -136,6 +228,18 @@ export function AccountsPage({ onOpenAccount }: { onOpenAccount: (id: string) =>
     window.open(api.cookiesUrl(a.id), "_blank");
     toast.success("Download started", `cookie.json for ${a.label}`);
   }
+  async function copyCookies(a: AccountDto) {
+    setCopyingId(a.id);
+    try {
+      const ok = await copyCookiesJson(api.cookiesUrl(a.id), a.label);
+      if (ok) {
+        setCopiedId(a.id);
+        window.setTimeout(() => setCopiedId((cur) => (cur === a.id ? null : cur)), 2000);
+      }
+    } finally {
+      setCopyingId(null);
+    }
+  }
 
   function actionsFor(a: AccountDto) {
     const canExport = a.enabled && (a.status === "valid" || a.status === "expired");
@@ -152,9 +256,12 @@ export function AccountsPage({ onOpenAccount }: { onOpenAccount: (id: string) =>
           <RefreshCw className={cn("size-3.5", refreshingId === a.id && "animate-spin")} />
           <span className="hidden xl:inline">Check</span>
         </Button>
-        <Button size="sm" variant="secondary" disabled={!canExport} onClick={() => exportCookies(a)} title="Download cookie.json">
+        <Button size="sm" variant="secondary" disabled={!canExport || copyingId === a.id} onClick={() => void copyCookies(a)} title="Copy Cookie-Editor JSON to clipboard">
+          {copiedId === a.id ? <Check className="size-3.5 text-brand" /> : <Copy className="size-3.5" />}
+          {copiedId === a.id ? "Copied" : "Copy JSON"}
+        </Button>
+        <Button size="icon-sm" variant="ghost" disabled={!canExport} onClick={() => exportCookies(a)} aria-label={`Download cookie.json for ${a.label}`} title="Download cookie.json">
           <Download className="size-3.5" />
-          cookie.json
         </Button>
         {a.source === "ui" && (
           <Button size="sm" variant="ghost" onClick={() => setAccountDialog({ open: true, account: a })} aria-label={`Edit ${a.label}`} title="Edit account">
@@ -178,7 +285,7 @@ export function AccountsPage({ onOpenAccount }: { onOpenAccount: (id: string) =>
   return (
     <div className="min-h-full">
       <PageHeader
-        title="Akun"
+        title="Accounts"
         subtitle={
           <span className="flex items-center gap-1.5">
             <span className={cn("live-dot", error && "live-dot-off")} aria-hidden />
@@ -214,6 +321,8 @@ export function AccountsPage({ onOpenAccount }: { onOpenAccount: (id: string) =>
           </p>
         )}
 
+        <AutoCheckSettingsCard />
+
         <Card>
           <CardHeader className="grid-cols-[minmax(0,1fr)] gap-3">
             <div>
@@ -233,6 +342,7 @@ export function AccountsPage({ onOpenAccount }: { onOpenAccount: (id: string) =>
                   { value: "active", label: "Active", count: counts.active },
                   { value: "attention", label: "Needs attention", count: counts.attention, tone: "alert" },
                   { value: "pending", label: "Pending", count: counts.pending },
+                  { value: "no-session", label: "No session", count: counts.noSession },
                   { value: "disabled", label: "Disabled", count: counts.disabled },
                 ]}
               />

@@ -5,17 +5,21 @@ import type { FastifyRequest } from "fastify";
 import { config } from "./config.js";
 
 export const NAME = "Cookie Scraping Tools";
-const TITLE = `${NAME} – Cookie Scraper and Cookie-Editor JSON Exporter`;
+const TITLE = `${NAME} – Automated Cookie Scraper & JSON Copy`;
 export const DESCRIPTION =
-  "Cookie Scraping Tools keeps accounts signed in, scrapes their session cookies automatically, and exports them as Cookie-Editor JSON you can import into your browser in one click.";
+  "Automated cookie scraping tool that keeps accounts signed in, scrapes fresh session cookies 24/7, and lets you copy Cookie-Editor JSON directly to your clipboard.";
 
 const KEYWORDS = [
   "cookie scraping",
+  "cookie scraping tools",
   "cookie scraper",
-  "session cookies",
-  "export cookies",
-  "Cookie-Editor JSON",
-  "import cookies",
+  "automated cookie scraping",
+  "session cookie scraper",
+  "copy cookies json",
+  "cookie-editor json",
+  "export session cookies",
+  "import browser cookies",
+  "browser cookie manager",
 ];
 
 // Naikkan angka ?v= kalau gambarnya diganti, supaya cache pratinjau ikut diperbarui.
@@ -23,34 +27,38 @@ const IMAGE = "/og-image.png?v=1";
 export const IMAGE_ALT = `${NAME} logo`;
 
 export const FEATURES = [
-  "Scrapes session cookies automatically after signing in to each account",
-  "Signs in again before a session expires, so cookies stay fresh",
-  "Export as Cookie-Editor JSON, ready to import into a browser",
-  "Per-app cookie fetching from the app catalog",
+  "Automated cookie scraping after signing in to each account",
+  "Signs in again before a session expires, so scraped cookies stay fresh",
+  "Copy Cookie-Editor JSON directly to clipboard in one click, or download cookie.json",
+  "Per-app cookie scraping and fetching from the app catalog",
   "Cookies are encrypted with AES-256-GCM before they are stored",
-  "Admin and user accounts, with a history of sign-ins and cookie downloads",
+  "Admin and user accounts, with a history of sign-ins and cookie access",
 ];
 
 export const FAQ: [question: string, answer: string][] = [
   [
     `What is ${NAME}?`,
-    "A cookie scraping tool: it keeps account sessions signed in, scrapes their cookies, and lets you download them as a JSON file.",
+    "An automated cookie scraping tool: it keeps account sessions signed in, scrapes their cookies, and lets you copy them directly to your clipboard as Cookie-Editor JSON (or download cookie.json).",
+  ],
+  [
+    "How does cookie scraping work here?",
+    "A background worker signs in to connected accounts, refreshes expiring sessions automatically, and extracts session cookies into standard Cookie-Editor JSON format.",
   ],
   [
     "Which format are the scraped cookies in?",
-    "The JSON format of the Cookie-Editor browser extension, so the file can be imported directly into your browser.",
+    "The JSON format of the Cookie-Editor browser extension, so you can copy the JSON directly to your clipboard and paste it into your browser without downloading files.",
   ],
   [
-    "How do I use the cookies?",
-    "Install Cookie-Editor, open the target website, then import the downloaded JSON file and reload the page.",
+    "How do I use the copied cookies?",
+    "Install Cookie-Editor, open the target website, click Import, paste the copied JSON from your clipboard, and reload the page.",
   ],
   [
-    "Do the cookies expire?",
-    "Sessions are checked regularly and signed in again before they expire, so the latest download is always fresh.",
+    "Do the scraped cookies expire?",
+    "Sessions are checked regularly and signed in again before they expire, so the cookies you copy are always fresh.",
   ],
   [
     "How are the cookies protected?",
-    "They are encrypted with AES-256-GCM before they are stored, and every download requires a signed-in account.",
+    "They are encrypted with AES-256-GCM before they are stored, and every copy or download requires a signed-in account.",
   ],
   [
     "Which apps are supported?",
@@ -89,8 +97,12 @@ export function headTags(base: string, path: string | null): string {
     `<title>${esc(title)}</title>`,
     meta("name", "description", description),
     meta("name", "keywords", KEYWORDS.join(", ")),
-    meta("name", "robots", path === null ? "noindex" : "index, follow, max-image-preview:large"),
+    meta("name", "author", NAME),
+    meta("name", "application-name", NAME),
+    meta("name", "robots", path === null ? "noindex, nofollow" : "index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"),
     path === null ? "" : `<link rel="canonical" href="${esc(url)}" />`,
+    path === null ? "" : `<link rel="alternate" hreflang="en" href="${esc(url)}" />`,
+    path === null ? "" : `<link rel="alternate" hreflang="x-default" href="${esc(url)}" />`,
     `<link rel="icon" href="/favicon.ico" sizes="48x48" />`,
     `<link rel="apple-touch-icon" href="/apple-touch-icon.png" />`,
     meta("property", "og:type", "website"),
@@ -115,14 +127,25 @@ export function headTags(base: string, path: string | null): string {
       description: DESCRIPTION,
       applicationCategory: "UtilitiesApplication",
       applicationSubCategory: "Cookie scraper",
-      operatingSystem: "Web browser",
+      operatingSystem: "Windows, macOS, Linux, Web browser",
+      softwareVersion: "1.0",
       keywords: KEYWORDS.join(", "),
       url: `${base}/`,
       image,
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+      author: { "@type": "Organization", name: NAME, url: `${base}/` },
       featureList: FEATURES,
       inLanguage: "en",
     }),
     path === "/" ? jsonLd({ "@context": "https://schema.org", "@type": "WebSite", name: NAME, url: `${base}/` }) : "",
+    path === "/" ? jsonLd({ "@context": "https://schema.org", "@type": "Organization", name: NAME, url: `${base}/`, logo: image }) : "",
+    path === "/"
+      ? jsonLd({
+          "@context": "https://schema.org",
+          "@type": "BreadcrumbList",
+          itemListElement: [{ "@type": "ListItem", position: 1, name: NAME, item: `${base}/` }],
+        })
+      : "",
   ]
     .filter(Boolean)
     .join("\n    ");
@@ -148,7 +171,12 @@ Sitemap: ${base}/sitemap.xml
 
 export const renderSitemap = (base: string) => `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>${esc(base)}/</loc></url>
+  <url>
+    <loc>${esc(base)}/</loc>
+    <lastmod>${new Date().toISOString().slice(0, 10)}</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+  </url>
 </urlset>
 `;
 

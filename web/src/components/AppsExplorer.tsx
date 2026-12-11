@@ -6,8 +6,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Progress } from "@/components/ui/progress";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
-import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Eye, EyeOff, FileText, RefreshCw, Upload } from "lucide-react";
-import { api, type AppDto, type CredsDto, type ItemDto, type ListAccountDto, type TurnitinItemDto, type TurnitinStatusDto } from "@/lib/api";
+import { Check, ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Eye, EyeOff, FileText, RefreshCw, Upload } from "lucide-react";
+import { api, copyCookiesJson, type AppDto, type CredsDto, type ItemDto, type ListAccountDto, type TurnitinItemDto, type TurnitinStatusDto } from "@/lib/api";
 import { EmptyState, ResultCount, SearchField, SegmentedFilter, type FilterOption } from "@/components/filters";
 import { Pagination } from "@/components/Pagination";
 import { cn, plural } from "@/lib/utils";
@@ -442,6 +442,8 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
   const [itemState, setItemState] = useState<ItemState>("all");
   const [itemPage, setItemPage] = useState(1);
   const [busyItem, setBusyItem] = useState<string | null>(null);
+  const [copyingItem, setCopyingItem] = useState<string | null>(null);
+  const [copiedItem, setCopiedItem] = useState<string | null>(null);
   const [busyApp, setBusyApp] = useState(false);
   const [creds, setCreds] = useState<Record<string, CredsDto>>({});
   const [hasFetchedList, setHasFetchedList] = useState(false);
@@ -479,6 +481,19 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
       toast.error("Could not fetch cookies", (e as Error).message);
     } finally {
       setBusyItem(null);
+    }
+  }
+
+  async function handleCopyItem(item: ItemDto) {
+    setCopyingItem(item.itemId);
+    try {
+      const ok = await copyCookiesJson(api.itemCookiesUrl(accountId, item.itemId), item.itemName ?? item.itemId);
+      if (ok) {
+        setCopiedItem(item.itemId);
+        window.setTimeout(() => setCopiedItem((cur) => (cur === item.itemId ? null : cur)), 2000);
+      }
+    } finally {
+      setCopyingItem(null);
     }
   }
 
@@ -734,18 +749,30 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
                             {selectedApp.targetType === "cookies" && (
                               <>
                                 {item.lastCookieCount != null && (
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    title="Download cookie.json for Cookie-Editor"
-                                    onClick={() => {
-                                      window.open(api.itemCookiesUrl(accountId, item.itemId), "_blank");
-                                      toast.success("Download started", item.itemName ?? item.itemId);
-                                    }}
-                                  >
-                                    <Download className="size-3.5" />
-                                    <span className="hidden sm:inline">cookie.json</span>
-                                  </Button>
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={copyingItem === item.itemId}
+                                      title="Copy Cookie-Editor JSON directly to clipboard"
+                                      onClick={() => void handleCopyItem(item)}
+                                    >
+                                      {copiedItem === item.itemId ? <Check className="size-3.5 text-brand" /> : <Copy className="size-3.5" />}
+                                      <span className="hidden sm:inline">{copiedItem === item.itemId ? "Copied" : "Copy JSON"}</span>
+                                    </Button>
+                                    <Button
+                                      size="icon-sm"
+                                      variant="ghost"
+                                      title="Download cookie.json"
+                                      aria-label={`Download cookie.json for ${item.itemName ?? item.itemId}`}
+                                      onClick={() => {
+                                        window.open(api.itemCookiesUrl(accountId, item.itemId), "_blank");
+                                        toast.success("Download started", item.itemName ?? item.itemId);
+                                      }}
+                                    >
+                                      <Download className="size-3.5" />
+                                    </Button>
+                                  </>
                                 )}
                                 <Button size="sm" variant="secondary" disabled={busyItem === item.itemId} onClick={() => void handleGet(item.itemId)}>
                                   <RefreshCw className={`size-3.5 ${busyItem === item.itemId ? "animate-spin" : ""}`} />

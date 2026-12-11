@@ -5,14 +5,14 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { SearchField } from "@/components/filters";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Archive, CircleCheck, Download, KeyRound, LayoutGrid, RefreshCw, UserCog, type LucideIcon } from "lucide-react";
+import { Archive, Check, CircleCheck, Copy, Download, KeyRound, LayoutGrid, RefreshCw, UserCog, type LucideIcon } from "lucide-react";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Pagination, PAGE_SIZE, pageCountOf } from "@/components/Pagination";
 import { BackupDialog } from "@/components/BackupDialog";
 import { SessionRunway } from "@/components/dashboard/SessionRunway";
 import { ActivityChart } from "@/components/dashboard/ActivityChart";
 import { fullDate, nowSec, timeAgo, untilText } from "@/components/dashboard/time";
-import { api, type AccountDto, type RunDto } from "@/lib/api";
+import { api, copyCookiesJson, type AccountDto, type RunDto } from "@/lib/api";
 import { PageHeader } from "@/components/PageHeader";
 import { useIsAdmin } from "@/lib/me";
 import { cn, plural } from "@/lib/utils";
@@ -44,6 +44,8 @@ export function Dashboard({
   const [runs, setRuns] = useState<RunDto[]>([]);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
+  const [copyingId, setCopyingId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
@@ -149,6 +151,18 @@ export function Dashboard({
     window.open(api.cookiesUrl(a.id), "_blank");
     toast.success("Download started", `cookie.json for ${a.label}`);
   }
+  async function copyCookies(a: AccountDto) {
+    setCopyingId(a.id);
+    try {
+      const ok = await copyCookiesJson(api.cookiesUrl(a.id), a.label);
+      if (ok) {
+        setCopiedId(a.id);
+        window.setTimeout(() => setCopiedId((cur) => (cur === a.id ? null : cur)), 2000);
+      }
+    } finally {
+      setCopyingId(null);
+    }
+  }
 
   function actionsFor(a: AccountDto) {
     return (
@@ -163,9 +177,12 @@ export function Dashboard({
         >
           <RefreshCw className={cn("size-3.5", refreshingId === a.id && "animate-spin")} />
         </Button>
-        <Button size="sm" variant="secondary" onClick={() => exportCookies(a)} title="Download cookie.json">
+        <Button size="sm" variant="secondary" disabled={copyingId === a.id} onClick={() => void copyCookies(a)} title="Copy Cookie-Editor JSON to clipboard">
+          {copiedId === a.id ? <Check className="size-3.5 text-brand" /> : <Copy className="size-3.5" />}
+          {copiedId === a.id ? "Copied" : "Copy JSON"}
+        </Button>
+        <Button size="icon-sm" variant="ghost" onClick={() => exportCookies(a)} aria-label={`Download cookie.json for ${a.label}`} title="Download cookie.json">
           <Download className="size-3.5" />
-          cookie.json
         </Button>
       </>
     );
@@ -294,7 +311,7 @@ export function Dashboard({
                 </div>
               ) : activeAccounts.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
-                  {accounts.length > 0 ? "No active accounts right now. Check account status in Akun." : "Active accounts appear here once checked."}
+                  {accounts.length > 0 ? "No active accounts right now. Check account status in Accounts." : "Active accounts appear here once checked."}
                 </p>
               ) : filteredAccounts.length === 0 ? (
                 <div className="flex flex-col items-start gap-2 rounded-xl border border-dashed border-border px-4 py-6 text-sm text-muted-foreground">
@@ -497,10 +514,10 @@ function EmptyAccounts({
         <p className="mt-1 max-w-prose text-sm text-muted-foreground">
           {isAdmin ? (
             hasInactive ? (
-              "Added accounts are pending check, expired, errored, or disabled. Open Akun to manage and check them."
+              "Added accounts are pending check, expired, errored, or disabled. Open Accounts to manage and check them."
             ) : (
               <>
-                Add accounts in Akun, or set <code>ACCOUNT_1_EMAIL</code> and <code>ACCOUNT_1_PASSWORD</code> in <code>.env</code> and restart the worker.
+                Add accounts in Accounts, or set <code>ACCOUNT_1_EMAIL</code> and <code>ACCOUNT_1_PASSWORD</code> in <code>.env</code> and restart the worker.
               </>
             )
           ) : (
