@@ -8,6 +8,7 @@ import { CdnPage } from "@/pages/CdnPage";
 import { LogsPage } from "@/pages/LogsPage";
 import { TutorialPage } from "@/pages/TutorialPage";
 import { AppShell } from "@/components/AppShell";
+import { TutorialPromptDialog } from "@/components/TutorialPromptDialog";
 import { UsersPage } from "@/pages/UsersPage";
 import { api, type MeDto } from "@/lib/api";
 import { MeContext } from "@/lib/me";
@@ -154,6 +155,7 @@ export function App() {
     <ThemeContext.Provider value={theme}>
       <MeContext.Provider value={me}>
         <AppShell path={path} navigate={navigate} onLogout={handleLogout}>
+          <TutorialPromptDialog username={me.username} path={path} onGoToTutorial={() => navigate("/tutorial")} />
           {page}
         </AppShell>
       </MeContext.Provider>
