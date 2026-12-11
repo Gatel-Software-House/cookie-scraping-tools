@@ -34,7 +34,7 @@ const STEPS: { title: string; body: React.ReactNode }[] = [
         </p>
         <p className="mt-2 text-muted-foreground">
           When it succeeds, click <strong>Copy JSON</strong> on the same row. The Cookie-Editor JSON goes straight to your clipboard with a confirmation
-          notification — no file download needed. (You can still use the download icon next to it if you prefer a <code>cookie.json</code> file.)
+          notification — no file download needed.
         </p>
       </>
     ),

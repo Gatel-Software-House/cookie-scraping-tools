@@ -431,6 +431,7 @@ const ALL_CATEGORIES = "__all__";
 
 /** Katalog app + item/slot 1 akun -- cari, filter, pilih app, pilih item, Get cookie, download. */
 export function AppsExplorer({ accountId }: { accountId: string }) {
+  const isAdmin = useIsAdmin();
   const [apps, setApps] = useState<AppDto[] | null>(null);
   const [selectedApp, setSelectedApp] = useState<AppDto | null>(null);
   const [items, setItems] = useState<ItemDto[] | null>(null);
@@ -760,18 +761,20 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
                                       {copiedItem === item.itemId ? <Check className="size-3.5 text-brand" /> : <Copy className="size-3.5" />}
                                       <span className="hidden sm:inline">{copiedItem === item.itemId ? "Copied" : "Copy JSON"}</span>
                                     </Button>
-                                    <Button
-                                      size="icon-sm"
-                                      variant="ghost"
-                                      title="Download cookie.json"
-                                      aria-label={`Download cookie.json for ${item.itemName ?? item.itemId}`}
-                                      onClick={() => {
-                                        window.open(api.itemCookiesUrl(accountId, item.itemId), "_blank");
-                                        toast.success("Download started", item.itemName ?? item.itemId);
-                                      }}
-                                    >
-                                      <Download className="size-3.5" />
-                                    </Button>
+                                    {isAdmin && (
+                                      <Button
+                                        size="icon-sm"
+                                        variant="ghost"
+                                        title="Download cookie.json"
+                                        aria-label={`Download cookie.json for ${item.itemName ?? item.itemId}`}
+                                        onClick={() => {
+                                          window.open(api.itemCookiesUrl(accountId, item.itemId), "_blank");
+                                          toast.success("Download started", item.itemName ?? item.itemId);
+                                        }}
+                                      >
+                                        <Download className="size-3.5" />
+                                      </Button>
+                                    )}
                                   </>
                                 )}
                                 <Button size="sm" variant="secondary" disabled={busyItem === item.itemId} onClick={() => void handleGet(item.itemId)}>
