@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 /** Nilai yang baru berubah setelah `ms` tanpa ketikan baru -- untuk filter yang memanggil server. */
 export function useDebounced<T>(value: T, ms = 300) {
@@ -32,7 +32,7 @@ export function groupByDay<T>(rows: T[], at: (r: T) => number): { label: string;
   }
   return out;
 }
-import { Search, X } from "lucide-react";
+import { Check, ChevronDown, Search, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import type { AccountDto } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -203,31 +203,166 @@ const dotTone = (a: AccountDto) =>
 const dotLabel = (a: AccountDto) =>
   !a.enabled ? "disabled" : a.status === "valid" ? "active" : a.status === "error" ? "error" : a.status === "expired" ? "expired" : "not checked";
 
-/** Pemilih akun berupa chip dengan titik status -- semua pilihan terlihat sekaligus, satu klik untuk ganti. */
+/** Pemilih akun berupa dropdown dengan kolom cari -- tetap rapi walau akun puluhan/ratusan. */
 export function AccountPicker({ accounts, value, onChange }: { accounts: AccountDto[]; value: string | null; onChange: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [cursor, setCursor] = useState(0);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const selected = useMemo(() => accounts.find((a) => a.id === value) ?? accounts[0] ?? null, [accounts, value]);
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return accounts;
+    return accounts.filter((a) => a.label.toLowerCase().includes(q) || a.email.toLowerCase().includes(q));
+  }, [accounts, query]);
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery("");
+    const idx = selected ? accounts.findIndex((a) => a.id === selected.id) : 0;
+    setCursor(idx >= 0 ? idx : 0);
+    const raf = requestAnimationFrame(() => searchRef.current?.focus());
+    const onPointerDown = (e: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, accounts, selected]);
+
+  useEffect(() => {
+    setCursor(0);
+  }, [query]);
+
+  function pick(id: string) {
+    onChange(id);
+    setOpen(false);
+  }
+
+  function onSearchKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setCursor((c) => (filtered.length ? (c + 1) % filtered.length : 0));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setCursor((c) => (filtered.length ? (c - 1 + filtered.length) % filtered.length : 0));
+    } else if (e.key === "Enter" && filtered.length > 0) {
+      e.preventDefault();
+      const target = filtered[Math.min(cursor, filtered.length - 1)];
+      if (target) pick(target.id);
+    }
+  }
+
   return (
-    <div role="radiogroup" aria-label="Account" className="flex flex-wrap gap-1.5">
-      {accounts.map((a) => {
-        const on = a.id === value;
-        return (
-          <button
-            key={a.id}
-            type="button"
-            role="radio"
-            aria-checked={on}
-            onClick={() => onChange(a.id)}
-            title={`${a.email} (${dotLabel(a)})`}
-            className={cn(
-              "flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-              on ? "border-brand bg-accent font-medium text-accent-foreground" : "border-border bg-card text-muted-foreground hover:text-foreground",
+    <div ref={rootRef} className="relative w-full max-w-md">
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label="Select account"
+        onClick={() => setOpen((o) => !o)}
+        className="flex h-10 w-full items-center justify-between gap-2.5 rounded-xl border border-input bg-card px-3.5 text-left text-sm shadow-[0_1px_2px_rgb(15_23_22/0.05)] transition-[border-color,box-shadow] outline-none hover:border-ring/60 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/20"
+      >
+        {selected ? (
+          <span className="flex min-w-0 flex-1 items-center gap-2">
+            <span className={cn("size-2 shrink-0 rounded-full", dotTone(selected))} aria-hidden />
+            <span className="truncate font-medium text-foreground">{selected.label}</span>
+            {selected.isPrimary && (
+              <span className="shrink-0 rounded bg-soft px-1.5 py-0.5 text-[10px] font-semibold text-soft-foreground">Primary</span>
             )}
-          >
-            <span className={cn("size-2 rounded-full", dotTone(a))} aria-hidden />
-            {a.label}
-            {a.isPrimary && <span className="text-[11px] text-muted-foreground">Primary</span>}
-          </button>
-        );
-      })}
+            {selected.email !== selected.label && (
+              <span className="hidden truncate text-xs text-muted-foreground sm:inline">{selected.email}</span>
+            )}
+          </span>
+        ) : (
+          <span className="text-muted-foreground">Select account…</span>
+        )}
+        <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+          <span className="tabular-nums">{accounts.length}</span>
+          <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} />
+        </span>
+      </button>
+
+      {open && (
+        <div className="absolute left-0 top-full z-50 mt-1.5 w-full overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-raised">
+          <div className="relative border-b border-border/80 p-2">
+            <Search className="pointer-events-none absolute left-4.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <input
+              ref={searchRef}
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={onSearchKeyDown}
+              placeholder="Search account name or email…"
+              aria-label="Search accounts"
+              className="h-8 w-full rounded-lg bg-surface pl-8 pr-7 text-sm text-foreground placeholder:text-muted-foreground outline-none focus:ring-2 focus:ring-ring/40"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                aria-label="Clear search"
+                className="absolute right-3.5 top-1/2 grid size-5 -translate-y-1/2 place-content-center rounded text-muted-foreground hover:text-foreground"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
+
+          <ul role="listbox" aria-label="Accounts" className="max-h-72 overflow-y-auto p-1">
+            {filtered.length === 0 ? (
+              <li className="px-3 py-5 text-center text-xs text-muted-foreground">No accounts match "{query}".</li>
+            ) : (
+              filtered.map((a, idx) => {
+                const on = a.id === selected?.id;
+                const highlighted = idx === cursor;
+                return (
+                  <li key={a.id} role="option" aria-selected={on}>
+                    <button
+                      type="button"
+                      onMouseEnter={() => setCursor(idx)}
+                      onClick={() => pick(a.id)}
+                      className={cn(
+                        "flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm outline-none transition-colors",
+                        highlighted && "bg-accent text-accent-foreground",
+                        on && !highlighted && "bg-accent/55 text-foreground",
+                      )}
+                    >
+                      <span className="flex min-w-0 flex-1 items-center gap-2">
+                        <span className={cn("size-2 shrink-0 rounded-full", dotTone(a))} aria-hidden />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5">
+                            <span className="truncate font-medium">{a.label}</span>
+                            {a.isPrimary && (
+                              <span className="shrink-0 rounded bg-soft px-1 text-[10px] font-semibold text-soft-foreground">Primary</span>
+                            )}
+                          </span>
+                          {a.email !== a.label && (
+                            <span className="block truncate text-xs text-muted-foreground">{a.email}</span>
+                          )}
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                        <span>{dotLabel(a)}</span>
+                        {on && <Check className="size-3.5 text-brand" />}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })
+            )}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }
