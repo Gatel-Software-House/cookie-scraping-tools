@@ -258,6 +258,15 @@ export interface AccessLogDto {
   message: string | null;
 }
 
+export interface AccessLogPageDto {
+  rows: AccessLogDto[];
+  total: number;
+  /** Jumlah per event dengan filter IP/teks yang sama, tanpa filter event/hasil. */
+  counts: Record<string, number>;
+  /** Jumlah gagal dengan filter yang sama, tanpa filter hasil. */
+  failed: number;
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   // Fastify menolak (400) request yang punya header Content-Type: application/json
   // tapi body-nya kosong -- jadi header itu hanya disertakan kalau memang ada body.
@@ -389,8 +398,10 @@ export const api = {
     req<{ ok: true; cookieCount: number }>(`/api/accounts/${accountId}/refresh`, { method: "POST", body: "{}" }),
   refreshAll: () => req<{ results: { id: string; ok: boolean; error?: string; cookieCount?: number }[] }>("/api/accounts/refresh-all", { method: "POST", body: "{}" }),
   runs: (limit = 50) => req<RunDto[]>(`/api/runs?limit=${limit}`),
-  accessLogs: (type: "auth" | "cookie", page: number, ip: string) =>
-    req<{ rows: AccessLogDto[]; total: number }>(`/api/access-logs?${new URLSearchParams({ type, page: String(page), ip })}`),
+  accessLogs: (type: "auth" | "cookie", page: number, f: { ip?: string; event?: string; result?: string; q?: string } = {}) =>
+    req<AccessLogPageDto>(
+      `/api/access-logs?${new URLSearchParams({ type, page: String(page), ip: f.ip ?? "", event: f.event ?? "", result: f.result ?? "", q: f.q ?? "" })}`,
+    ),
   cookiesUrl: (accountId: string) => `/api/accounts/${accountId}/cookies.json`,
   itemCookiesUrl: (accountId: string, itemId: string) => `/api/accounts/${accountId}/items/${encodeURIComponent(itemId)}/cookies.json`,
 };

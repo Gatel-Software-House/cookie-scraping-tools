@@ -89,20 +89,59 @@ export function logAccess(req: FastifyRequest, event: AccessEvent, entry: Access
 
 export const ACCESS_PAGE_SIZE = 10;
 
-/** Satu halaman, terbaru dulu. IP lengkap dicocokkan persis, potongan IP dicocokkan sebagian. */
-export function listAccessLogs(type: AccessType, page: number, ip = ""): { rows: AccessLogRow[]; total: number } {
-  const events = eventsOf(type);
-  const params: string[] = [...events];
+export interface AccessFilters {
+  /** IP lengkap dicocokkan persis, potongan IP dicocokkan sebagian. */
+  ip?: string;
+  /** Satu jenis event; diabaikan kalau bukan anggota grup `type`. */
+  event?: string;
+  /** "ok" / "failed"; selain itu = semua. */
+  result?: string;
+  /** Teks bebas: username, akun, app, item, atau pesan (tanpa beda huruf besar/kecil). */
+  q?: string;
+}
+
+/** Satu halaman, terbaru dulu, plus jumlah per event untuk filter yang sama (tanpa filter event). */
+export function listAccessLogs(
+  type: AccessType,
+  page: number,
+  filters: AccessFilters = {},
+): { rows: AccessLogRow[]; total: number; counts: Record<string, number>; failed: number } {
+  const events = eventsOf(type) as readonly string[];
+  const params: (string | number)[] = [...events];
   let where = `event IN (${placeholders(events)})`;
+  const ip = filters.ip?.trim();
   if (ip) {
     where += isIP(ip) ? " AND ip = ?" : " AND instr(ip, ?) > 0";
     params.push(ip);
+  }
+  const q = filters.q?.trim().toLowerCase().slice(0, 100);
+  if (q) {
+    where +=
+      " AND (instr(lower(coalesce(username,'')), ?) > 0 OR instr(lower(coalesce(account_label,'')), ?) > 0" +
+      " OR instr(lower(coalesce(app_name,'')), ?) > 0 OR instr(lower(coalesce(item_name,'')), ?) > 0" +
+      " OR instr(lower(coalesce(message,'')), ?) > 0)";
+    params.push(q, q, q, q, q);
+  }
+  // Jumlah per event dihitung sebelum filter event/hasil, supaya chip filter tetap menunjukkan angka semua pilihan.
+  const counts = Object.fromEntries(
+    (db.prepare(`SELECT event, COUNT(*) AS n FROM access_logs WHERE ${where} GROUP BY event`).all(...params) as { event: string; n: number }[]).map(
+      (r) => [r.event, r.n],
+    ),
+  );
+  if (filters.event && events.includes(filters.event)) {
+    where += " AND event = ?";
+    params.push(filters.event);
+  }
+  const { failed } = db.prepare(`SELECT COUNT(*) AS failed FROM access_logs WHERE ${where} AND ok = 0`).get(...params) as { failed: number };
+  if (filters.result === "ok" || filters.result === "failed") {
+    where += " AND ok = ?";
+    params.push(filters.result === "ok" ? 1 : 0);
   }
   const { total } = db.prepare(`SELECT COUNT(*) AS total FROM access_logs WHERE ${where}`).get(...params) as { total: number };
   const rows = db
     .prepare(`SELECT * FROM access_logs WHERE ${where} ORDER BY id DESC LIMIT ? OFFSET ?`)
     .all(...params, ACCESS_PAGE_SIZE, (page - 1) * ACCESS_PAGE_SIZE) as AccessLogRow[];
-  return { rows, total };
+  return { rows, total, counts, failed };
 }
 
 export function listTurnitinAccessLogs(limit = 200): AccessLogRow[] {

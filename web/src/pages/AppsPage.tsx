@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
-import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Badge } from "@/components/ui/badge";
 import { AppsExplorer } from "@/components/AppsExplorer";
+import { AccountPicker, EmptyState } from "@/components/filters";
 import { api, type AccountDto } from "@/lib/api";
 import { PageHeader } from "@/components/PageHeader";
 
@@ -13,7 +12,8 @@ export function AppsPage({ accountId, onSelectAccount }: { accountId: string | n
   useEffect(() => {
     void api.accounts().then((list) => {
       setAccounts(list);
-      if (!accountId && list.length > 0) onSelectAccount(list[0]!.id);
+      // Mulai dari akun aktif pertama, bukan sekadar akun pertama, supaya katalognya terisi.
+      if (!accountId && list.length > 0) onSelectAccount((list.find((a) => a.enabled && a.status === "valid") ?? list[0]!).id);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -21,31 +21,28 @@ export function AppsPage({ accountId, onSelectAccount }: { accountId: string | n
   const selected = accounts?.find((a) => a.id === accountId) ?? null;
 
   return (
-    <div className="min-h-full bg-background">
-      <PageHeader title="Apps" subtitle="Browse the app catalog and fetch cookies per item/account slot." />
+    <div className="min-h-full">
+      <PageHeader title="Apps" subtitle="Fetch cookies or login details for any app, from any account." />
 
-      <main className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-6 sm:px-6 sm:py-8">
-        <div className="flex flex-col gap-1.5">
-          <label className="text-sm font-medium text-foreground">Account</label>
-          {!accounts ? (
-            <Skeleton className="h-10 w-full max-w-xs" />
-          ) : accounts.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No accounts yet. Add one in .env first.</p>
-          ) : (
-            <Select value={accountId ?? undefined} onValueChange={onSelectAccount}>
-              <SelectTrigger className="max-w-xs">
-                <SelectValue placeholder="Select an account…" />
-              </SelectTrigger>
-              <SelectContent>
-                {accounts.map((a) => (
-                  <SelectItem key={a.id} value={a.id}>
-                    {a.label} {a.isPrimary && <Badge variant="secondary">Primary</Badge>}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-        </div>
+      <main className="mx-auto flex max-w-5xl flex-col gap-4 px-4 py-6 sm:px-6 sm:py-8">
+        {!accounts ? (
+          <Skeleton className="h-9 w-72" />
+        ) : accounts.length === 0 ? (
+          <EmptyState title="No accounts yet" hint="An admin needs to add an account on the Dashboard before apps appear here." />
+        ) : (
+          accounts.length > 1 && (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-sm text-muted-foreground">Apps from</span>
+              <AccountPicker accounts={accounts} value={accountId} onChange={onSelectAccount} />
+            </div>
+          )
+        )}
+
+        {selected && !selected.enabled && (
+          <p className="rounded-xl border border-border bg-secondary/60 px-4 py-2.5 text-sm text-muted-foreground">
+            {selected.label} is disabled, so its app list may be out of date.
+          </p>
+        )}
 
         {selected && <AppsExplorer accountId={selected.id} />}
       </main>

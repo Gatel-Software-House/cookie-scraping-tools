@@ -16,7 +16,7 @@ import { toast } from "@/lib/toast";
 const NAV = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, match: (p: string) => p === "/dashboard" || p === "/" || p.startsWith("/accounts/") },
   { to: "/apps", label: "Apps", icon: LayoutGrid, match: (p: string) => p.startsWith("/apps") },
-  { to: "/cdn", label: "CDN Storage", icon: HardDrive, match: (p: string) => p.startsWith("/cdn") },
+  { to: "/cdn", label: "CDN storage", icon: HardDrive, match: (p: string) => p.startsWith("/cdn") },
   { to: "/logs", label: "Logs", icon: ScrollText, match: (p: string) => p === "/logs", adminOnly: true },
   { to: "/users", label: "Users", icon: Users, match: (p: string) => p === "/users", adminOnly: true },
   { to: "/tutorial", label: "Tutorial", icon: BookOpen, match: (p: string) => p === "/tutorial" },
@@ -35,12 +35,12 @@ function SidebarContent({ path, navigate }: { path: string; navigate: (to: strin
           <Logo className="size-9 shrink-0" />
           <div className="min-w-0 leading-tight">
             <div className="text-sm font-semibold tracking-tight">Cookie Scraping</div>
-            <div className="text-[11px] font-medium uppercase tracking-[0.2em] text-sidebar-foreground/60">Tools</div>
+            <div className="text-xs text-sidebar-foreground/60">Tools</div>
           </div>
         </a>
       </SidebarHeader>
 
-      <SidebarSection label="Menu">
+      <SidebarSection aria-label="Pages">
         {NAV.filter((item) => !item.adminOnly || me.role === "admin").map((item) => (
           <SidebarItem
             key={item.to}
@@ -56,7 +56,7 @@ function SidebarContent({ path, navigate }: { path: string; navigate: (to: strin
 
       <SidebarFooter className="border-t border-sidebar-border px-3 pt-3">
         <div className="truncate text-sm font-semibold">{me.username}</div>
-        <div className="text-[11px] uppercase tracking-[0.15em] text-sidebar-foreground/60">{me.role}</div>
+        <div className="text-xs text-sidebar-foreground/60">{me.role === "admin" ? "Administrator" : "User"}</div>
       </SidebarFooter>
     </Sidebar>
   );

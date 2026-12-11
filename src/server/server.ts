@@ -1301,9 +1301,15 @@ app.get("/api/runs", async (req) => {
 
 /** Riwayat akses: type=auth (login/logout) atau type=cookie (ambil/unduh cookie). */
 app.get("/api/access-logs", async (req) => {
-  const q = req.query as { type?: string; page?: string; ip?: string };
+  const q = req.query as { type?: string; page?: string; ip?: string; event?: string; result?: string; q?: string };
   const page = Math.min(Math.max(Math.floor(Number(q.page)) || 1, 1), KEEP_ACCESS_LOGS);
-  return listAccessLogs(q.type === "cookie" ? "cookie" : "auth", page, typeof q.ip === "string" ? q.ip.trim() : "");
+  const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+  return listAccessLogs(q.type === "cookie" ? "cookie" : "auth", page, {
+    ip: str(q.ip),
+    event: str(q.event),
+    result: str(q.result),
+    q: str(q.q),
+  });
 });
 
 // ---------- halaman publik & SEO ----------

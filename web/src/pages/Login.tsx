@@ -77,7 +77,7 @@ export function Login({ onSuccess, notice }: { onSuccess: (me: MeDto) => void; n
           <Logo className="size-10 drop-shadow-lg" />
           <div className="leading-tight">
             <div className="text-[15px] font-semibold tracking-tight">Cookie Scraping</div>
-            <div className="text-[11px] font-medium uppercase tracking-[0.22em] text-white/60">Tools</div>
+            <div className="text-xs text-white/60">Tools</div>
           </div>
         </a>
         <ThemeToggle />
