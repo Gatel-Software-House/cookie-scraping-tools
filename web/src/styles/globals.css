@@ -1,27 +1,22 @@
 @import "tailwindcss";
 @import "./dens-ui.css";
 
-/* Palet aplikasi "Aubergine & Mint", menimpa token bawaan Dens-UI.
-   - brand     = mint/emerald (satu keluarga dengan teal di logo)
-   - highlight = lilac, dari keluarga aubergine
-   - netral    = light: hijau semi muda (bukan putih polos), dark:
-                 aubergine pekat (bukan hitam kebiruan)
-   - sidebar   = hijau hutan gelap (light), aubergine gelap (dark)
-   - status    = sukses memakai keluarga brand, amber untuk peringatan,
-                 rose-crimson untuk error
-
+/* Palet aplikasi:
+   - Light mode: sidebar & card/chart putih bersih di atas kanvas semi hijau muda yang sejuk
+   - Dark mode : aubergine pekat dengan aksen mint & lilac
+   - status    : sukses memakai keluarga brand, amber untuk peringatan, rose-crimson untuk error
    PENTING soal urutan cascade: blok light HARUS pakai ":root:not(.dark)", bukan
    ":root" polos. ":root" dan ".dark" sama-sama satu class dalam hal specificity,
    jadi siapa yang menang murni soal urutan deklarasi -- ":root" di sini datang
    SETELAH ".dark" bawaan dens-ui.css, jadi dia akan menimpa balik nilai dark
    mode walau elemennya sedang punya class "dark". */
 :root:not(.dark) {
-  --background: #e3f0e8;
+  --background: #eef6f1;
   --foreground: #11241c;
-  --surface: #eaf5ef;
-  --card: #f2f9f5;
+  --surface: #f5faf7;
+  --card: #ffffff;
   --card-foreground: #11241c;
-  --popover: #f4faf6;
+  --popover: #ffffff;
   --popover-foreground: #11241c;
 
   --brand: #0a7a5d;
@@ -30,15 +25,14 @@
   --primary-foreground: #ffffff;
   --ring: #14a07a;
 
-  --secondary: #d8eadf;
-  --secondary-foreground: #173126;
-  --muted: #dcece3;
-  --muted-foreground: #4a6256;
-  --accent: #cde8da;
-  --accent-foreground: #07463a;
-  --border: #c5dccf;
-  --input: #afcbbc;
-
+  --secondary: #e2efe7;
+  --secondary-foreground: #142c22;
+  --muted: #e6f2eb;
+  --muted-foreground: #4c6458;
+  --accent: #d8ece1;
+  --accent-foreground: #084436;
+  --border: #d2e3d9;
+  --input: #bad2c4;
   --highlight: #5d45b0;
   --highlight-foreground: #ffffff;
 
@@ -53,25 +47,25 @@
   --destructive: #c7344f;
   --destructive-foreground: #ffffff;
 
-  --sidebar: #10281f;
-  --sidebar-foreground: #e3f1ea;
-  --sidebar-primary: #4fd8ae;
-  --sidebar-primary-foreground: #06281e;
-  --sidebar-accent: #1b3a2e;
-  --sidebar-accent-foreground: #ffffff;
-  --sidebar-border: #1e3b30;
-  --sidebar-ring: #7be3c0;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #12261e;
+  --sidebar-primary: #0a7a5d;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #e5f3ec;
+  --sidebar-accent-foreground: #0a4e3b;
+  --sidebar-border: #d6e5dc;
+  --sidebar-ring: #0a7a5d;
 
-  --rail: #10281f;
-  --rail-foreground: #e3f1ea;
+  --rail: #ffffff;
+  --rail-foreground: #12261e;
   --chart-up: #0a7a5d;
   --chart-down: #c7344f;
 
-  --elevation-panel: 0 1px 2px rgb(17 36 28 / 0.05), 0 10px 28px -16px rgb(17 36 28 / 0.18);
-  --elevation-raised: 0 2px 6px rgb(17 36 28 / 0.08), 0 18px 40px -16px rgb(17 36 28 / 0.26);
+  --elevation-panel: 0 1px 2px rgb(17 36 28 / 0.04), 0 8px 24px -14px rgb(17 36 28 / 0.12);
+  --elevation-raised: 0 2px 6px rgb(17 36 28 / 0.06), 0 16px 36px -16px rgb(17 36 28 / 0.18);
 
-  --surface-glow: radial-gradient(60rem 36rem at 100% -12%, color-mix(in srgb, var(--brand) 7%, transparent), transparent 60%),
-    radial-gradient(50rem 32rem at -10% 110%, color-mix(in srgb, var(--highlight) 8%, transparent), transparent 60%);
+  --surface-glow: radial-gradient(60rem 36rem at 100% -12%, color-mix(in srgb, var(--brand) 6%, transparent), transparent 60%),
+    radial-gradient(50rem 32rem at -10% 110%, color-mix(in srgb, var(--brand) 4%, transparent), transparent 60%);
 }
 
 .dark {
