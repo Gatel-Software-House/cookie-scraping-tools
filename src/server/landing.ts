@@ -573,17 +573,6 @@ h1{margin:0 auto;max-width:54rem;font-size:clamp(2.3rem,6.4vw,4.6rem);line-heigh
   .m-btn span{display:none}
 }
 
-/* Kartu melayang di atas pratinjau */
-.float{position:absolute;z-index:2;pointer-events:none;display:flex;align-items:center;gap:.7rem;padding:.75rem 1rem;border-radius:.9rem;background:rgb(29 23 40/.92);border:1px solid rgb(255 255 255/.12);box-shadow:0 20px 50px -20px rgb(0 0 0/.8);font-size:13px;line-height:1.35;text-align:left}
-.float b{display:block;color:#fff}.float span{color:rgb(239 234 246/.6)}
-.float .fi{display:grid;place-content:center;width:2rem;height:2rem;border-radius:.6rem;flex:none}
-.float.toast{top:34%;right:-1.75rem;border-left:3px solid #5fe0b5}.float.toast .fi{background:#133a2e;color:#8de6c1}
-.float.chip{bottom:-1.4rem;left:16rem}.float.chip .fi{background:#173a30;color:#7fe7c3}
-.js .float{opacity:0;transform:translate3d(0,14px,0);transition:opacity .7s ease,transform .7s cubic-bezier(.16,1,.3,1)}
-.js .preview.in .float{opacity:1;transform:none}
-.js .preview.in .float.toast{transition-delay:.7s}.js .preview.in .float.chip{transition-delay:.95s}
-@media (max-width:900px){.float{display:none}}
-
 /* Section umum */
 section.block{padding-top:6rem}
 .eyebrow{display:block;margin-bottom:.8rem;font-size:13px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:#7fe7c3;text-align:center}
@@ -853,8 +842,6 @@ export function renderLanding(base: string, fonts: LandingFonts = {}, signedIn =
             <div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>Dashboard</span></div>
             <div class="mock" role="region" aria-label="Interactive preview of the application pages">${dashboardMock()}</div>
           </div>
-          <div class="float toast" aria-hidden="true"><span class="fi">${icon("circleCheck", 16)}</span><div><b>Download started</b><span>cookie.json for Account 1</span></div></div>
-          <div class="float chip" aria-hidden="true"><span class="fi">${icon("refresh", 16)}</span><div><b>Session refreshed</b><span>Account 2 · 61 days left</span></div></div>
         </div>
 
         <ul class="facts">
