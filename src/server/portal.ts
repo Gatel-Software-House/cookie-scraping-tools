@@ -200,6 +200,11 @@ export function listPortalAppsLive(accessToken: string) {
   return runPython<{ ok: true; apps: PortalApp[] }>("apps_client.py", { mode: "list", accessToken });
 }
 
+/** Ambil file logo app dari CDN provider (lewat curl_cffi karena Cloudflare memblokir non-browser TLS). */
+export function fetchAppLogoLive(file: string) {
+  return runPython<{ ok: true; contentType: string; data: string }>("apps_client.py", { mode: "logo", file }, 20_000);
+}
+
 type GetCookiesResult = { ok: true; cookies: EditorCookie[] } | { ok: false; error: string };
 
 /**

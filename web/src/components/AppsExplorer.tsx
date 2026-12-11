@@ -612,7 +612,7 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
             </Button>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <AppIcon url={selectedApp.url} className="size-10" />
+            <AppIcon url={selectedApp.url} logo={selectedApp.logo} name={selectedApp.name} className="size-10" />
             <div className="min-w-0 flex-1">
               <CardTitle className="flex items-center gap-2 text-lg">
                 {selectedApp.name}
@@ -892,7 +892,7 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
                       onClick={() => setSelectedApp(app)}
                       className="flex h-full w-full items-center gap-3 rounded-xl border border-border bg-card px-3 py-2.5 text-left outline-none transition-colors hover:border-brand/50 hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
                     >
-                      <AppIcon url={app.url} />
+                      <AppIcon url={app.url} logo={app.logo} name={app.name} />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-medium">{app.name}</div>
                         <div className="truncate text-xs text-muted-foreground">

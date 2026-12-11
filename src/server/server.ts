@@ -1,11 +1,11 @@
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import fastifyStatic from "@fastify/static";
 import fastifyCookie from "@fastify/cookie";
-import { readFile, readdir, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { assertServerConfig, config } from "./config.js";
 import { renderLanding } from "./landing.js";
 import { makeSession, verifySession } from "./crypto.js";
@@ -66,6 +66,7 @@ import {
 import {
   deleteCdnFileLive,
   fetchCdnListLive,
+  fetchAppLogoLive,
   fetchItemCookiesLive,
   fetchItemCredsLive,
   fetchListAccountsLive,
@@ -649,6 +650,77 @@ app.get<{ Params: { id: string } }>("/api/accounts/:id/apps", USER, async (req) 
     isDesktopOnly: !!a.is_desktop_only,
     itemCount: listPortalItems(req.params.id, a.app_id).length,
   }));
+});
+
+const LOGO_FILE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,120}\.(png|jpe?g|webp|svg|gif)$/i;
+const LOGO_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".gif": "image/gif",
+};
+const LOGO_CACHE_DIR = join(dirname(resolve(config.dbPath)), "app-logos");
+const inFlightLogos = new Map<string, Promise<Buffer | null>>();
+const logoQueue: (() => void)[] = [];
+let activeLogoFetches = 0;
+
+async function runLogoFetch<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeLogoFetches >= 6) {
+    await new Promise<void>((resolve) => logoQueue.push(resolve));
+  }
+  activeLogoFetches++;
+  try {
+    return await fn();
+  } finally {
+    activeLogoFetches--;
+    logoQueue.shift()?.();
+  }
+}
+
+/** Proxy + cache logo app dari CDN provider agar tidak kena Cloudflare 403 di browser. */
+app.get<{ Params: { file: string } }>("/api/app-logo/:file", USER, async (req, reply) => {
+  const { file } = req.params;
+  if (!LOGO_FILE_RE.test(file)) {
+    reply.code(400);
+    return { error: "Invalid logo filename" };
+  }
+  const cachedPath = join(LOGO_CACHE_DIR, file);
+  const mime = LOGO_MIME[extname(file).toLowerCase()] ?? "application/octet-stream";
+  const sendImage = (buf: Buffer) =>
+    reply
+      .type(mime)
+      .header("Cache-Control", "public, max-age=604800, immutable")
+      .header("X-Content-Type-Options", "nosniff")
+      .header("Content-Security-Policy", "sandbox")
+      .send(buf);
+
+  try {
+    return sendImage(await readFile(cachedPath));
+  } catch {
+    // cache miss -> fetch once via curl_cffi
+  }
+
+  let pending = inFlightLogos.get(file);
+  if (!pending) {
+    pending = runLogoFetch(async () => {
+      const res = await fetchAppLogoLive(file);
+      if (!res.ok) return null;
+      const buf = Buffer.from(res.data, "base64");
+      await mkdir(LOGO_CACHE_DIR, { recursive: true });
+      await writeFile(cachedPath, buf).catch(() => {});
+      return buf;
+    }).finally(() => inFlightLogos.delete(file));
+    inFlightLogos.set(file, pending);
+  }
+
+  const buf = await pending;
+  if (!buf) {
+    reply.code(404);
+    return { error: "Logo not found" };
+  }
+  return sendImage(buf);
 });
 
 /** Item/slot akun di dalam 1 app. */

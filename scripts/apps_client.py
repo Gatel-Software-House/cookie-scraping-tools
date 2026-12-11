@@ -48,7 +48,9 @@ Mode "get-creds" -- input: {"mode":"get-creds","accessToken":str,"itemId":str}
   output: {"ok":true,"url":str|null,"username":str|null,"password":str|null}
         | {"ok":false,"error":str}
 """
+import base64
 import json
+import re
 import sys
 
 from curl_cffi import requests
@@ -188,9 +190,29 @@ def get_creds(session, headers, item_id):
     return {"ok": True, "url": data.get("url"), "username": username, "password": password}
 
 
+LOGO_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,120}\.(?:png|jpe?g|webp|svg|gif)$", re.I)
+
+
+def fetch_logo(file_name):
+    if not isinstance(file_name, str) or not LOGO_RE.fullmatch(file_name):
+        return {"ok": False, "error": "invalid logo filename"}
+    r = requests.get(
+        f"https://cdn.premiumportal.id/be/uploads/types/{file_name}",
+        impersonate="chrome",
+        timeout=15,
+    )
+    ct = r.headers.get("content-type", "").split(";")[0].strip().lower()
+    if r.status_code != 200 or not ct.startswith("image/") or not (0 < len(r.content) <= 2 * 1024 * 1024):
+        return {"ok": False, "error": f"logo status {r.status_code} ({ct})"}
+    return {"ok": True, "contentType": ct, "data": base64.b64encode(r.content).decode("ascii")}
+
 def main():
     req = json.loads(sys.stdin.read())
     mode = req.get("mode")
+    if mode == "logo":
+        print(json.dumps(fetch_logo(req.get("file"))))
+        return
+
     access_token = req.get("accessToken")
     if not access_token:
         print(json.dumps({"ok": False, "error": "accessToken is required"}))
