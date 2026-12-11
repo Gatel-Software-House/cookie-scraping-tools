@@ -3,7 +3,7 @@ import { assertWorkerConfig, config } from "./config.js";
 import { now, logRun } from "./db.js";
 import { getAccount, latestCookies, listAccounts, markStatus, syncAccountsFromEnv, type AccountRow } from "./accounts.js";
 import { checkSessionAlive, closeBrowser } from "./portal.js";
-import { refreshAccount } from "./refresh.js";
+import { noteRateLimit, rateLimitRemainingSec, refreshAccount } from "./refresh.js";
 
 assertWorkerConfig();
 syncAccountsFromEnv();
@@ -13,11 +13,11 @@ process.on("SIGTERM", () => (stopping = true));
 process.on("SIGINT", () => (stopping = true));
 
 const inFlight = new Set<string>();
-const MAX_CONCURRENT = 2;
 let tickRunning = false;
-async function refresh(accountId: string) {
+
+async function refresh(accountId: string): Promise<{ ok: boolean; rateLimited?: boolean }> {
   const acc = getAccount(accountId);
-  if (!acc) return;
+  if (!acc) return { ok: false };
   const firstActive = listAccounts()[0]?.id;
   console.log(`[worker] login ${acc.label} (${acc.email})${acc.id === firstActive ? " [primary]" : ""}...`);
   const res = await refreshAccount(accountId);
@@ -26,17 +26,18 @@ async function refresh(accountId: string) {
   } else {
     console.log(`[worker] OK ${acc.label}: ${res.cookieCount} cookies saved`);
   }
+  return res;
 }
 
-async function processAccount(acc: AccountRow) {
+async function processAccount(acc: AccountRow): Promise<{ kind: "login" | "check"; rateLimited: boolean }> {
   inFlight.add(acc.id);
   try {
     const nowSec = now();
     const nearExpiry = acc.expires_at !== null && acc.expires_at - nowSec <= config.worker.refreshBeforeSec;
     const neverLoggedIn = !acc.last_refreshed_at;
     if (neverLoggedIn || nearExpiry) {
-      await refresh(acc.id);
-      return;
+      const res = await refresh(acc.id);
+      return { kind: "login", rateLimited: Boolean(res.rateLimited) };
     }
     // sesi mungkin masih berlaku: verifikasi dulu sebelum login ulang
     const cookies = latestCookies(acc.id) ?? [];
@@ -45,20 +46,23 @@ async function processAccount(acc: AccountRow) {
     if (check.ok) {
       markStatus(acc.id, { status: "valid" }, "checked");
       logRun(acc.id, "check", true, "session still alive", Date.now() - t0);
-      return;
+      return { kind: "check", rateLimited: false };
     }
     if (!check.expired) {
+      if (check.rateLimited) noteRateLimit();
       // Error jaringan / rate-limit sementara: jangan menimpa status jadi expired atau memaksa login ulang.
       markStatus(acc.id, {}, "checked");
       logRun(acc.id, "check", false, check.error ?? "transient session check error", Date.now() - t0);
-      return;
+      return { kind: "check", rateLimited: Boolean(check.rateLimited) };
     }
     markStatus(acc.id, { status: "expired" }, "checked");
     logRun(acc.id, "check", false, "session detected as expired", Date.now() - t0);
-    await refresh(acc.id);
+    const res = await refresh(acc.id);
+    return { kind: "login", rateLimited: Boolean(res.rateLimited) };
   } catch (e) {
     console.error(`[worker] unexpected error for ${acc.id}:`, e);
     markStatus(acc.id, { status: "error", last_error: (e as Error).message }, "checked");
+    return { kind: "check", rateLimited: false };
   } finally {
     inFlight.delete(acc.id);
   }
@@ -66,6 +70,11 @@ async function processAccount(acc: AccountRow) {
 
 async function tick() {
   if (tickRunning || stopping) return;
+  const initialWait = rateLimitRemainingSec();
+  if (initialWait > 0) {
+    console.log(`[worker] portal rate-limit cooldown active (${initialWait}s left), skipping tick`);
+    return;
+  }
   tickRunning = true;
   try {
     // Daftar dibaca ulang setiap tick, supaya akun yang ditambah/dinonaktifkan
@@ -82,17 +91,23 @@ async function tick() {
     });
     if (!due.length) return;
 
-    let idx = 0;
-    const workers = Array.from({ length: Math.min(MAX_CONCURRENT, due.length) }, async (_, workerIdx) => {
-      if (workerIdx > 0) await delay(300);
-      while (!stopping) {
-        const acc = due[idx++];
-        if (!acc) return;
-        await processAccount(acc);
-        if (!stopping && idx < due.length) await delay(250);
+    // Proses berurutan (1 per waktu) + jeda agar login/cek tidak memicu HTTP 429.
+    for (let i = 0; i < due.length && !stopping; i++) {
+      const cooldown = rateLimitRemainingSec();
+      if (cooldown > 0) {
+        console.warn(`[worker] paused for ${cooldown}s due to HTTP 429 cooldown (${due.length - i} account(s) deferred)`);
+        return;
       }
-    });
-    await Promise.all(workers);
+      const outcome = await processAccount(due[i]!);
+      if (outcome.rateLimited) {
+        console.warn(`[worker] hit HTTP 429; stopping tick for cooldown (${due.length - i - 1} account(s) deferred)`);
+        return;
+      }
+      if (!stopping && i < due.length - 1) {
+        const baseWait = outcome.kind === "login" ? config.worker.loginDelayMs : config.worker.checkDelayMs;
+        await delay(baseWait + Math.floor(Math.random() * 600));
+      }
+    }
   } finally {
     tickRunning = false;
   }

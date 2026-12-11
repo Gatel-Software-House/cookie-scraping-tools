@@ -116,19 +116,26 @@ def _save_action_cache(updates: dict[str, dict[str, str]]) -> None:
 
 def _request_with_retry(session: "requests.Session", method: str, url: str, retries: int = 2, **kwargs):
     last_exc: Exception | None = None
+    seen_429 = False
     for attempt in range(retries + 1):
         try:
             r = getattr(session, method)(url, **kwargs)
+            if r.status_code == 429:
+                if seen_429 or attempt == retries:
+                    return r
+                seen_429 = True
+                retry_after = (getattr(r, "headers", None) or {}).get("retry-after")
+                delay = float(retry_after) if retry_after and str(retry_after).isdigit() else 3.5 + random.uniform(0.0, 1.5)
+                time.sleep(min(delay, 15.0))
+                continue
             if r.status_code not in _RETRY_STATUSES or attempt == retries:
                 return r
-            retry_after = (getattr(r, "headers", None) or {}).get("retry-after")
-            delay = float(retry_after) if retry_after and str(retry_after).isdigit() else 0.6 + random.uniform(0.0, 0.7)
-            time.sleep(min(delay, 3.0))
+            time.sleep(0.8 + random.uniform(0.0, 0.7))
         except Exception as e:  # noqa: BLE001
             last_exc = e
             if attempt == retries:
                 raise
-            time.sleep(0.5 + random.uniform(0.0, 0.7))
+            time.sleep(0.7 + random.uniform(0.0, 0.7))
     raise last_exc  # pragma: no cover
 
 
@@ -374,6 +381,8 @@ def do_login(session, email, password) -> dict:
         [{"email": email, "password": password}, {"publicIp": "0.0.0.0"}],
     )
     if not login_hash or r is None:
+        if page_res.status_code == 429:
+            return {"ok": False, "rateLimited": True, "error": "login page HTTP 429"}
         if page_res.status_code >= 400:
             return {"ok": False, "error": f"login page HTTP {page_res.status_code}"}
         return {"ok": False, "error": "loginAction hash not found (login markup changed?)"}
@@ -390,7 +399,9 @@ def do_login(session, email, password) -> dict:
     if m:
         return {"ok": True, "accessToken": m.group(1), "refreshToken": m2.group(1) if m2 else None}
 
-    if r.status_code == 429 or r.status_code >= 500:
+    if r.status_code == 429:
+        return {"ok": False, "rateLimited": True, "error": "login HTTP 429"}
+    if r.status_code >= 500:
         return {"ok": False, "error": f"login HTTP {r.status_code}"}
     msg = "Wrong email or password, or the account is blocked."
     if parsed:
@@ -1194,7 +1205,15 @@ def main():
                 return
             login_res = do_login(session, email, password)
             if not login_res.get("ok"):
-                print(json.dumps({"ok": False, "error": login_res.get("error", "login failed")}))
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "rateLimited": bool(login_res.get("rateLimited")),
+                            "error": login_res.get("error", "login failed"),
+                        }
+                    )
+                )
                 return
             access_token = login_res["accessToken"]
             refresh_token = login_res.get("refreshToken")

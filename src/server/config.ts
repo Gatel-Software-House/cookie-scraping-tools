@@ -101,6 +101,9 @@ export const config = {
     refreshBeforeSec: num(env.REFRESH_BEFORE_SEC, 600),
     keepSnapshots: num(env.KEEP_SNAPSHOTS, 5),
     maxFailBeforeBackoff: num(env.MAX_FAIL_BEFORE_BACKOFF, 3),
+    loginDelayMs: num(env.WORKER_LOGIN_DELAY_MS, 4500),
+    checkDelayMs: num(env.WORKER_CHECK_DELAY_MS, 1500),
+    rateLimitCooldownSec: num(env.RATE_LIMIT_COOLDOWN_SEC, 45),
   },
 
   backup: {

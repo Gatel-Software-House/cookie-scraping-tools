@@ -55,7 +55,7 @@ interface ClientOk {
   packageName: string | null;
   relogged: boolean;
 }
-type ClientResult = ClientOk | { ok: false; error: string };
+type ClientResult = ClientOk | { ok: false; error: string; rateLimited?: boolean };
 
 function runPortalClient(input: { email?: string; password?: string; accessToken?: string | null }) {
   return runPython<ClientOk>("portal_client.py", input);
@@ -104,8 +104,8 @@ export interface LoginResult {
   accessToken?: string;
   expiresAt: number | null;
   error?: string;
+  rateLimited?: boolean;
 }
-
 function toCookieSnapshot(accessToken: string, refreshToken: string | null): EditorCookie[] {
   // JWT accessToken menyimpan "exp" sendiri (~24 jam); dipakai sebagai expirationDate.
   let exp: number | undefined;
@@ -136,8 +136,7 @@ function toCookieSnapshot(accessToken: string, refreshToken: string | null): Edi
 /** Login penuh (email+password) -> cookie sesi dashboard premiumportal.id. */
 export async function loginAndCapture(email: string, password: string): Promise<LoginResult> {
   const res = (await runPortalClient({ email, password, accessToken: null })) as ClientResult;
-  if (!res.ok) return { ok: false, cookies: [], expiresAt: null, error: res.error };
-
+  if (!res.ok) return { ok: false, cookies: [], expiresAt: null, error: res.error, rateLimited: res.rateLimited };
   const cookies = toCookieSnapshot(res.accessToken, res.refreshToken);
   const premiumExpiresAt = res.premiumExpiresAt ? Math.floor(new Date(res.premiumExpiresAt).getTime() / 1000) : null;
   return { ok: true, cookies, accessToken: res.accessToken, expiresAt: premiumExpiresAt };
@@ -150,6 +149,7 @@ export async function loginAndCapture(email: string, password: string): Promise<
 export interface CheckSessionResult {
   ok: boolean;
   expired: boolean;
+  rateLimited?: boolean;
   error?: string;
 }
 
@@ -163,7 +163,12 @@ export async function checkSessionAlive(cookies: EditorCookie[]): Promise<CheckS
     error?: string;
   };
   if (res.ok) return { ok: true, expired: false };
-  return { ok: false, expired: res.expired === true && !res.transient, error: res.error };
+  return {
+    ok: false,
+    expired: res.expired === true && !res.transient,
+    rateLimited: res.error?.includes("429") ?? false,
+    error: res.error,
+  };
 }
 
 export async function closeBrowser() {

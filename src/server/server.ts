@@ -645,24 +645,30 @@ app.post<{ Params: { id: string } }>("/api/accounts/:id/refresh", async (req, re
   const res = await refreshAccountLocked(req.params.id, "manual");
   if (!res.ok) {
     const conflict = res.error?.includes("already being refreshed") || res.error?.includes("disabled");
-    reply.code(conflict ? 409 : 502);
+    reply.code(res.rateLimited ? 429 : conflict ? 409 : 502);
     return { error: res.error };
   }
   return { ok: true, cookieCount: res.cookieCount };
 });
 
 /**
- * Trigger login ulang untuk SEMUA akun aktif, satu per satu (bukan paralel,
- * supaya tidak membebani backend sekaligus). Akun pertama (primary) tetap
- * dicoba walau akun lain gagal -- kegagalan 1 akun tidak menghentikan yang lain.
- * Untuk crawling massal dengan jeda anti-ban, gunakan Backup app cookies (di bawah).
+ * Trigger login ulang untuk SEMUA akun aktif, satu per satu dengan jeda di
+ * refreshAccount (untuk menghindari rate limit 429). Jika portal membalas 429,
+ * hentikan sisa antrean agar worker melanjutkan otomatis setelah cooldown.
  */
 app.post("/api/accounts/refresh-all", async () => {
   const accounts = listAccounts();
-  const results: { id: string; ok: boolean; error?: string; cookieCount?: number }[] = [];
-  for (const a of accounts) {
+  const results: { id: string; ok: boolean; error?: string; cookieCount?: number; rateLimited?: boolean }[] = [];
+  for (let i = 0; i < accounts.length; i++) {
+    const a = accounts[i]!;
     const res = await refreshAccountLocked(a.id, "manual");
     results.push({ id: a.id, ...res });
+    if (res.rateLimited) {
+      for (const rest of accounts.slice(i + 1)) {
+        results.push({ id: rest.id, ok: false, rateLimited: true, error: "Paused due to HTTP 429 cooldown; worker will resume." });
+      }
+      break;
+    }
   }
   return { results };
 });

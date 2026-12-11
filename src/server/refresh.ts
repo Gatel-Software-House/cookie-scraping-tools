@@ -1,4 +1,6 @@
-import { now, logRun } from "./db.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { config } from "./config.js";
+import { getKv, now, logRun, setKv } from "./db.js";
 import {
   getAccount,
   markStatus,
@@ -53,15 +55,57 @@ function bestCatalogSource(excludeAccountId: string): PortalAppInput[] | null {
  * Dipakai worker.ts (otomatis, terjadwal) MAUPUN server.ts (tombol "Refresh"
  * manual di dashboard) -- logikanya harus identik supaya hasilnya konsisten.
  */
+const RATE_LIMIT_KV = "portal_rate_limit_until";
+let nextLoginAtMs = 0;
+let loginGate: Promise<void> = Promise.resolve();
+
+export function rateLimitRemainingSec(): number {
+  const raw = getKv(RATE_LIMIT_KV);
+  const until = raw ? Number(raw) : 0;
+  return Number.isFinite(until) && until > now() ? until - now() : 0;
+}
+
+export function noteRateLimit(sec = config.worker.rateLimitCooldownSec) {
+  const until = now() + Math.max(5, sec);
+  const cur = Number(getKv(RATE_LIMIT_KV) ?? 0);
+  if (!Number.isFinite(cur) || until > cur) setKv(RATE_LIMIT_KV, String(until));
+}
+
+/** Beri jeda minimal antar login di proses yang sama supaya portal tidak membalas 429. */
+function waitLoginSlot(): Promise<void> {
+  const slot = loginGate.then(async () => {
+    const waitMs = nextLoginAtMs - Date.now();
+    if (waitMs > 0) await delay(waitMs);
+    const jitter = Math.floor(Math.random() * 1000);
+    nextLoginAtMs = Date.now() + config.worker.loginDelayMs + jitter;
+  });
+  loginGate = slot.catch(() => {});
+  return slot;
+}
+
+export interface RefreshResult {
+  ok: boolean;
+  error?: string;
+  cookieCount?: number;
+  rateLimited?: boolean;
+}
+
 export async function refreshAccount(
   accountId: string,
   source: "worker" | "manual" = "worker",
-): Promise<{ ok: boolean; error?: string; cookieCount?: number }> {
+): Promise<RefreshResult> {
   const acc = getAccount(accountId);
   if (!acc) return { ok: false, error: "Account not found" };
   if (!acc.active) return { ok: false, error: "Account is disabled. Enable it first." };
   const creds = credentialsFor(accountId);
   if (!creds) return { ok: false, error: "Account has no usable credentials (check .env / re-enter the password)" };
+
+  const cooldown = rateLimitRemainingSec();
+  if (cooldown > 0) {
+    return { ok: false, rateLimited: true, error: `Rate limited by portal (HTTP 429). Retry in ${cooldown}s.` };
+  }
+
+  await waitLoginSlot();
 
   const tag = source === "manual" ? "manual (dashboard button)" : "automatic (worker)";
   const t0 = Date.now();
@@ -69,17 +113,21 @@ export async function refreshAccount(
   const res = await loginAndCapture(creds.email, creds.password);
 
   if (!res.ok) {
-    const failCount = acc.fail_count + 1;
-    const backoffSec = Math.min(3600, 60 * 2 ** Math.min(failCount, 6));
+    const rateLimited = Boolean(res.rateLimited || res.error?.includes("429"));
+    if (rateLimited) noteRateLimit();
+    const failCount = rateLimited ? acc.fail_count : acc.fail_count + 1;
+    const backoffSec = rateLimited
+      ? config.worker.rateLimitCooldownSec
+      : Math.min(3600, 60 * 2 ** Math.min(failCount, 6));
+    const errMsg = rateLimited ? `Rate limited (HTTP 429), retrying in ~${backoffSec}s` : (res.error ?? "login failed");
     markStatus(
       accountId,
-      { status: "error", last_error: res.error ?? "login failed", fail_count: failCount, next_attempt_at: now() + backoffSec },
+      { status: "error", last_error: errMsg, fail_count: failCount, next_attempt_at: now() + backoffSec },
       "checked",
     );
-    logRun(accountId, "login", false, `[${tag}] ${res.error ?? "login failed"}`, Date.now() - t0);
-    return { ok: false, error: res.error ?? "login failed" };
+    logRun(accountId, "login", false, `[${tag}] ${errMsg}`, Date.now() - t0);
+    return { ok: false, rateLimited, error: errMsg };
   }
-
   saveSnapshot(accountId, res.cookies, res.expiresAt);
   markStatus(accountId, { status: "valid", last_error: null, expires_at: res.expiresAt, fail_count: 0, next_attempt_at: 0 }, "refreshed");
   logRun(
@@ -124,8 +172,7 @@ const inFlight = new Set<string>();
 export async function refreshAccountLocked(
   accountId: string,
   source: "worker" | "manual" = "manual",
-): Promise<{ ok: boolean; error?: string; cookieCount?: number }> {
-  if (inFlight.has(accountId)) return { ok: false, error: "This account is already being refreshed, please wait." };
+): Promise<RefreshResult> {
   inFlight.add(accountId);
   try {
     return await refreshAccount(accountId, source);
