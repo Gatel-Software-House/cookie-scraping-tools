@@ -2,13 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { SearchField, SegmentedFilter } from "@/components/filters";
+import { SearchField } from "@/components/filters";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Archive, CircleCheck, Download, KeyRound, LayoutGrid, Pencil, RefreshCw, UserPlus, type LucideIcon } from "lucide-react";
+import { Archive, CircleCheck, Download, KeyRound, LayoutGrid, RefreshCw, UserCog, type LucideIcon } from "lucide-react";
 import { StatusBadge } from "@/components/StatusBadge";
-import { Switch } from "@/components/ui/switch";
-import { AccountFormDialog } from "@/components/AccountFormDialog";
+import { Pagination, PAGE_SIZE, pageCountOf } from "@/components/Pagination";
 import { BackupDialog } from "@/components/BackupDialog";
 import { SessionRunway } from "@/components/dashboard/SessionRunway";
 import { ActivityChart } from "@/components/dashboard/ActivityChart";
@@ -26,29 +25,27 @@ const RUN_KIND: Record<RunDto["kind"], { label: string; icon: LucideIcon }> = {
   "item-fetch": { label: "Cookie fetch", icon: Download },
 };
 
-type Filter = "all" | "active" | "attention" | "disabled";
-
+const isActiveAccount = (a: AccountDto) => a.enabled && a.status === "valid";
 const needsAttention = (a: AccountDto) => a.enabled && (a.status === "error" || a.status === "expired");
-
-function matchesFilter(a: AccountDto, f: Filter) {
-  if (f === "active") return a.enabled && a.status === "valid";
-  if (f === "attention") return needsAttention(a);
-  if (f === "disabled") return !a.enabled;
-  return true;
-}
 
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: string) => void; onOpenLogs: () => void }) {
+export function Dashboard({
+  onOpenAccount,
+  onOpenLogs,
+  onOpenAccounts,
+}: {
+  onOpenAccount: (id: string) => void;
+  onOpenLogs: () => void;
+  onOpenAccounts?: () => void;
+}) {
   const isAdmin = useIsAdmin();
   const [accounts, setAccounts] = useState<AccountDto[] | null>(null);
   const [runs, setRuns] = useState<RunDto[]>([]);
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<Filter>("all");
+  const [page, setPage] = useState(1);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [refreshingAll, setRefreshingAll] = useState(false);
-  const [togglingId, setTogglingId] = useState<string | null>(null);
-  const [accountDialog, setAccountDialog] = useState<{ open: boolean; account: AccountDto | null }>({ open: false, account: null });
   const [backupOpen, setBackupOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadedAt, setLoadedAt] = useState<number | null>(null);
@@ -99,27 +96,27 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
     };
   }, [accounts, runs]);
 
-  const counts: Record<Filter, number> = {
-    all: summary.total,
-    active: summary.active,
-    attention: summary.attention,
-    disabled: summary.disabled,
-  };
+  useEffect(() => {
+    setPage(1);
+  }, [search]);
+
+  const activeAccounts = useMemo(() => (accounts ?? []).filter(isActiveAccount), [accounts]);
 
   const filteredAccounts = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return (accounts ?? []).filter(
-      (a) => matchesFilter(a, filter) && (!q || a.label.toLowerCase().includes(q) || a.email.toLowerCase().includes(q)),
+    return activeAccounts.filter(
+      (a) => !q || a.label.toLowerCase().includes(q) || a.email.toLowerCase().includes(q),
     );
-  }, [accounts, search, filter]);
+  }, [activeAccounts, search]);
+
+  const currentPage = Math.min(page, pageCountOf(filteredAccounts.length, PAGE_SIZE));
+  const pagedAccounts = filteredAccounts.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
   const labelOf = useMemo(() => new Map((accounts ?? []).map((a) => [a.id, a.label])), [accounts]);
 
-  function showAccounts(f: Filter) {
-    setFilter(f);
+  function scrollToAccounts() {
     accountsRef.current?.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
   }
-
   async function refreshOne(id: string) {
     setRefreshingId(id);
     const label = labelOf.get(id) ?? id;
@@ -148,56 +145,28 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
       setRefreshingAll(false);
     }
   }
-
-  async function toggleAccount(a: AccountDto, enabled: boolean) {
-    setTogglingId(a.id);
-    try {
-      await api.updateAccount(a.id, { active: enabled });
-      toast.success(enabled ? "Account enabled" : "Account disabled", enabled ? `${a.label} will sign in on the next worker tick.` : `${a.label} is skipped by the worker and by backup.`);
-      await load();
-    } catch (e) {
-      toast.error("Could not update account", (e as Error).message);
-    } finally {
-      setTogglingId(null);
-    }
-  }
-
   function exportCookies(a: AccountDto) {
     window.open(api.cookiesUrl(a.id), "_blank");
     toast.success("Download started", `cookie.json for ${a.label}`);
   }
 
   function actionsFor(a: AccountDto) {
-    const canExport = a.enabled && (a.status === "valid" || a.status === "expired");
     return (
       <>
         <Button
           size="sm"
           variant="outline"
-          disabled={!a.enabled || refreshingId === a.id}
+          disabled={refreshingId === a.id}
           onClick={() => void refreshOne(a.id)}
           aria-label={`Refresh ${a.label}`}
           title="Sign in again now"
         >
           <RefreshCw className={cn("size-3.5", refreshingId === a.id && "animate-spin")} />
         </Button>
-        <Button size="sm" variant="secondary" disabled={!canExport} onClick={() => exportCookies(a)} title="Download cookie.json">
+        <Button size="sm" variant="secondary" onClick={() => exportCookies(a)} title="Download cookie.json">
           <Download className="size-3.5" />
           cookie.json
         </Button>
-        {a.source === "ui" && (
-          <Button size="sm" variant="ghost" onClick={() => setAccountDialog({ open: true, account: a })} aria-label={`Edit ${a.label}`} title="Edit account">
-            <Pencil className="size-3.5" />
-          </Button>
-        )}
-        <span className="mx-0.5 h-5 w-px bg-border" aria-hidden />
-        <Switch
-          checked={a.enabled}
-          disabled={togglingId === a.id}
-          onCheckedChange={(v) => void toggleAccount(a, v)}
-          aria-label={a.enabled ? `Disable ${a.label}` : `Enable ${a.label}`}
-          title={a.enabled ? "Enabled: click to disable" : "Disabled: click to enable"}
-        />
       </>
     );
   }
@@ -233,21 +202,26 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
 
         {/* KPI: satu strip terbagi, tiap sel memfilter tabel akun di bawah. */}
         <section aria-label="Summary" className="kpi-strip">
-          <KpiCell label="Accounts" value={accounts ? summary.total : null} hint={summary.disabled ? `${summary.disabled} disabled` : "All enabled"} onClick={() => showAccounts("all")} />
+          <KpiCell
+            label="Accounts"
+            value={accounts ? summary.total : null}
+            hint={summary.disabled ? `${summary.disabled} disabled` : "All enabled"}
+            onClick={() => (isAdmin && onOpenAccounts ? onOpenAccounts() : scrollToAccounts())}
+          />
           <KpiCell
             label="Active sessions"
             value={accounts ? summary.active : null}
             suffix={summary.enabled ? `/ ${summary.enabled}` : undefined}
             hint={summary.soonest ? `Next expiry in ${untilText(summary.soonest.expiresAt).replace(" left", "")}` : summary.active ? "Expiry not reported" : "No live session"}
             share={summary.enabled ? summary.active / summary.enabled : undefined}
-            onClick={() => showAccounts("active")}
+            onClick={scrollToAccounts}
           />
           <KpiCell
             label="Needs attention"
             value={accounts ? summary.attention : null}
             tone={summary.attention ? "destructive" : undefined}
             hint={summary.attention ? "Expired or sign-in failed" : "Nothing to fix"}
-            onClick={() => showAccounts("attention")}
+            onClick={() => (isAdmin && onOpenAccounts ? onOpenAccounts() : scrollToAccounts())}
           />
           {isAdmin && (
             <KpiCell
@@ -275,10 +249,10 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
                 <Skeleton className="h-8 w-4/5" />
                 <Skeleton className="h-8 w-3/5" />
               </div>
-            ) : accounts.length === 0 ? (
-              <EmptyAccounts isAdmin={isAdmin} onAdd={() => setAccountDialog({ open: true, account: null })} />
+            ) : activeAccounts.length === 0 ? (
+              <EmptyAccounts isAdmin={isAdmin} hasInactive={(accounts?.length ?? 0) > 0} onManage={onOpenAccounts} />
             ) : (
-              <SessionRunway accounts={accounts} onOpenAccount={onOpenAccount} />
+              <SessionRunway accounts={activeAccounts} onOpenAccount={onOpenAccount} />
             )}
           </CardContent>
         </Card>
@@ -288,62 +262,46 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
             <CardHeader className="grid-cols-[minmax(0,1fr)] gap-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <CardTitle id="accounts-title">Accounts</CardTitle>
+                  <CardTitle id="accounts-title">Active accounts</CardTitle>
                   <CardDescription>
-                    Disabled accounts stay listed but are never crawled. <strong className="font-medium text-foreground">Primary</strong> keeps
-                    retrying even when others fail.
+                    Showing active sessions only. <strong className="font-medium text-foreground">Primary</strong> keeps retrying even when others fail.
                   </CardDescription>
                 </div>
-                {isAdmin && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button variant="outline" onClick={() => setBackupOpen(true)} title="Back up app cookies">
-                      <Archive className="size-4" />
-                      <span className="hidden sm:inline">Back up cookies</span>
-                    </Button>
-                    <Button onClick={() => setAccountDialog({ open: true, account: null })}>
-                      <UserPlus className="size-4" />
-                      <span className="hidden sm:inline">Add account</span>
-                    </Button>
-                  </div>
-                )}
-              </div>
-
-              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                <SegmentedFilter<Filter>
-                  label="Filter accounts"
-                  value={filter}
-                  onChange={setFilter}
-                  options={[
-                    { value: "all", label: "All", count: counts.all },
-                    { value: "active", label: "Active", count: counts.active },
-                    { value: "attention", label: "Needs attention", count: counts.attention, tone: "alert" },
-                    { value: "disabled", label: "Disabled", count: counts.disabled },
-                  ]}
-                />
-                <SearchField value={search} onChange={setSearch} placeholder="Search name or email" className="sm:w-64" />
+                <div className="flex flex-wrap items-center gap-2">
+                  <SearchField value={search} onChange={setSearch} placeholder="Search name or email" className="w-full sm:w-64" />
+                  {isAdmin && (
+                    <>
+                      <Button variant="outline" onClick={() => setBackupOpen(true)} title="Back up app cookies">
+                        <Archive className="size-4" />
+                        <span className="hidden sm:inline">Back up cookies</span>
+                      </Button>
+                      {onOpenAccounts && (
+                        <Button onClick={onOpenAccounts}>
+                          <UserCog className="size-4" />
+                          <span className="hidden sm:inline">Manage accounts</span>
+                        </Button>
+                      )}
+                    </>
+                  )}
+                </div>
               </div>
             </CardHeader>
-            <CardContent>
+            <CardContent className="flex flex-col gap-4">
               {!accounts ? (
                 <div className="flex flex-col gap-2">
                   <Skeleton className="h-12 w-full" />
                   <Skeleton className="h-12 w-full" />
                 </div>
-              ) : accounts.length === 0 ? (
-                <p className="text-sm text-muted-foreground">Accounts you add appear here.</p>
+              ) : activeAccounts.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  {accounts.length > 0 ? "No active accounts right now. Check account status in Akun." : "Active accounts appear here once checked."}
+                </p>
               ) : filteredAccounts.length === 0 ? (
                 <div className="flex flex-col items-start gap-2 rounded-xl border border-dashed border-border px-4 py-6 text-sm text-muted-foreground">
-                  {filter === "attention" && !search ? "Every enabled account has a working session." : "No accounts match this filter."}
-                  {(search || filter !== "all") && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setSearch("");
-                        setFilter("all");
-                      }}
-                    >
-                      Show all accounts
+                  No active accounts match "{search}".
+                  {search && (
+                    <Button variant="ghost" size="sm" onClick={() => setSearch("")}>
+                      Clear search
                     </Button>
                   )}
                 </div>
@@ -352,8 +310,8 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
                   {/* Layar kecil: satu kartu per akun, supaya status dan tombol aksi
                       tidak tersembunyi di balik tabel yang harus digeser ke samping. */}
                   <ul className="flex flex-col gap-3 md:hidden">
-                    {filteredAccounts.map((a) => (
-                      <li key={a.id} className={cn("rounded-xl border border-border bg-surface/60 p-3.5", !a.enabled && "opacity-70")}>
+                    {pagedAccounts.map((a) => (
+                      <li key={a.id} className="rounded-xl border border-border bg-surface/60 p-3.5">
                         <div className="flex items-start justify-between gap-3">
                           <button type="button" className="min-w-0 text-left" onClick={() => onOpenAccount(a.id)}>
                             <div className="flex flex-wrap items-center gap-1.5 font-medium">
@@ -399,8 +357,8 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {filteredAccounts.map((a) => (
-                        <TableRow key={a.id} className={cn(!a.enabled && "text-muted-foreground")}>
+                      {pagedAccounts.map((a) => (
+                        <TableRow key={a.id}>
                           <TableCell>
                             <button type="button" onClick={() => onOpenAccount(a.id)} className="rounded text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
                               <span className="flex items-center gap-1.5 font-medium">
@@ -438,6 +396,7 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
                       ))}
                     </TableBody>
                   </Table>
+                  <Pagination page={currentPage} total={filteredAccounts.length} onChange={setPage} size={PAGE_SIZE} noun="accounts" />
                 </>
               )}
             </CardContent>
@@ -517,36 +476,42 @@ export function Dashboard({ onOpenAccount, onOpenLogs }: { onOpenAccount: (id: s
         )}
       </main>
 
-      <AccountFormDialog
-        open={accountDialog.open}
-        onOpenChange={(open) => setAccountDialog((s) => ({ ...s, open }))}
-        account={accountDialog.account}
-        onSaved={load}
-      />
       <BackupDialog open={backupOpen} onOpenChange={setBackupOpen} />
     </div>
   );
 }
 
-function EmptyAccounts({ isAdmin, onAdd }: { isAdmin: boolean; onAdd: () => void }) {
+function EmptyAccounts({
+  isAdmin,
+  hasInactive,
+  onManage,
+}: {
+  isAdmin: boolean;
+  hasInactive: boolean;
+  onManage?: () => void;
+}) {
   return (
     <div className="flex flex-col items-start gap-3 rounded-xl border border-dashed border-border px-5 py-6">
       <div>
-        <p className="font-medium text-foreground">No accounts yet</p>
+        <p className="font-medium text-foreground">{hasInactive ? "No active accounts" : "No accounts yet"}</p>
         <p className="mt-1 max-w-prose text-sm text-muted-foreground">
           {isAdmin ? (
-            <>
-              Add an account here, or set <code>ACCOUNT_1_EMAIL</code> and <code>ACCOUNT_1_PASSWORD</code> in <code>.env</code> and restart the worker.
-            </>
+            hasInactive ? (
+              "Added accounts are pending check, expired, errored, or disabled. Open Akun to manage and check them."
+            ) : (
+              <>
+                Add accounts in Akun, or set <code>ACCOUNT_1_EMAIL</code> and <code>ACCOUNT_1_PASSWORD</code> in <code>.env</code> and restart the worker.
+              </>
+            )
           ) : (
-            "An admin needs to add an account before sessions appear here."
+            "An admin needs an active account before sessions appear here."
           )}
         </p>
       </div>
-      {isAdmin && (
-        <Button onClick={onAdd}>
-          <UserPlus className="size-4" />
-          Add account
+      {isAdmin && onManage && (
+        <Button onClick={onManage}>
+          <UserCog className="size-4" />
+          Manage accounts
         </Button>
       )}
     </div>

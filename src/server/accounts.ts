@@ -110,6 +110,27 @@ export function createAccount(input: { label: string; email: string; password: s
   return getAccount(id)!;
 }
 
+/** Buat banyak akun sekaligus dalam satu transaksi DB; password langsung dienkripsi. */
+export function createAccountsBulk(inputs: { label: string; email: string; password: string; active?: boolean }[]): AccountRow[] {
+  if (!inputs.length) return [];
+  const t = now();
+  const insert = db.prepare(
+    `INSERT INTO accounts(id, label, email, active, source, sort_order, password_enc, created_at, updated_at)
+     VALUES (?,?,?,?,'ui',?,?,?,?)`,
+  );
+  const ids: string[] = [];
+  db.transaction(() => {
+    let nextSort = ((db.prepare("SELECT MAX(sort_order) AS n FROM accounts").get() as { n: number | null }).n ?? 0) + 1;
+    for (const input of inputs) {
+      const id = `acc-ui-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
+      insert.run(id, input.label, input.email, input.active === false ? 0 : 1, nextSort++, encrypt(input.password), t, t);
+      ids.push(id);
+    }
+  })();
+  const placeholders = ids.map(() => "?").join(",");
+  return db.prepare(`SELECT * FROM accounts WHERE id IN (${placeholders}) ORDER BY ${ORDER_BY}`).all(...ids) as AccountRow[];
+}
+
 /** Ubah akun buatan dashboard. undefined = jangan diubah. */
 export function updateAccount(
   id: string,

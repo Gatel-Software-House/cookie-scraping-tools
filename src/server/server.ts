@@ -31,6 +31,7 @@ import {
   accountByEmail,
   countAccounts,
   createAccount,
+  createAccountsBulk,
   deleteAccount,
   getAccount,
   listAccounts,
@@ -362,7 +363,7 @@ function accountDto(a: AccountRow, primaryId: string | null) {
 }
 
 const hasControlChars = (s: string) => /[\u0000-\u001f\u007f]/.test(s);
-const validEmail = (s: string) => s.length >= 3 && s.length <= 200 && /^[^\s@]+@[^\s@]+$/.test(s) && !hasControlChars(s);
+const validLogin = (s: string) => s.length >= 1 && s.length <= 200 && !/\s/.test(s) && !hasControlChars(s);
 const validLabel = (s: string) => s.length >= 1 && s.length <= 100 && !hasControlChars(s);
 const validPassword = (s: string) => s.length >= 1 && s.length <= 500 && !/[\u0000\r\n]/.test(s);
 
@@ -395,9 +396,9 @@ app.post<{ Body: { label?: unknown; email?: unknown; password?: unknown; active?
     const labelRaw = typeof req.body?.label === "string" ? req.body.label.trim() : "";
     const password = typeof req.body?.password === "string" ? req.body.password : "";
     const label = labelRaw || email;
-    if (!validEmail(email)) {
+    if (!validLogin(email)) {
       reply.code(400);
-      return { error: "Enter a valid email address" };
+      return { error: "Enter a valid username or email (no spaces)" };
     }
     if (!validLabel(label)) {
       reply.code(400);
@@ -425,6 +426,89 @@ app.post<{ Body: { label?: unknown; email?: unknown; password?: unknown; active?
     return accountDto(row, primaryAccountId());
   },
 );
+
+/** Tambah banyak akun sekaligus dari input baris username|password. */
+app.post<{ Body: { lines?: unknown; active?: unknown } }>("/api/accounts/bulk", async (req, reply) => {
+  if (typeof req.body?.lines !== "string") {
+    reply.code(400);
+    return { error: "lines must be a string" };
+  }
+  if (req.body?.active !== undefined && typeof req.body.active !== "boolean") {
+    reply.code(400);
+    return { error: "active must be true or false" };
+  }
+  const active = req.body?.active !== false;
+  const existing = new Set(listAllAccounts().map((a) => a.email.toLowerCase()));
+  const seen = new Set<string>();
+  const remaining = Math.max(0, MAX_ACCOUNTS - existing.size);
+
+  const toCreate: { label: string; email: string; password: string; active: boolean }[] = [];
+  const skipped: { line: number; username: string; reason: string }[] = [];
+  const errors: { line: number; username: string; reason: string }[] = [];
+  let nonEmpty = 0;
+
+  const rawLines = req.body.lines.split(/\r?\n/);
+  for (let i = 0; i < rawLines.length; i++) {
+    const raw = rawLines[i]!;
+    if (!raw.trim()) continue;
+    nonEmpty++;
+    const line = i + 1;
+    const sep = raw.indexOf("|");
+    if (sep === -1) {
+      errors.push({ line, username: "", reason: "Missing '|' separator (expected username|password)" });
+      continue;
+    }
+    const username = raw.slice(0, sep).trim();
+    const password = raw.slice(sep + 1);
+    if (!validLogin(username)) {
+      errors.push({ line, username: username.slice(0, 60), reason: "Username/email must be 1-200 chars without spaces" });
+      continue;
+    }
+    if (!validPassword(password)) {
+      errors.push({ line, username, reason: "Password must be 1-500 characters" });
+      continue;
+    }
+    const key = username.toLowerCase();
+    if (seen.has(key)) {
+      skipped.push({ line, username, reason: "Duplicate in input" });
+      continue;
+    }
+    if (existing.has(key)) {
+      skipped.push({ line, username, reason: "Already exists" });
+      continue;
+    }
+    if (toCreate.length >= remaining) {
+      errors.push({ line, username, reason: `Account limit reached (${MAX_ACCOUNTS})` });
+      continue;
+    }
+    seen.add(key);
+    toCreate.push({ label: username.slice(0, 100), email: username, password, active });
+  }
+
+  if (nonEmpty === 0) {
+    reply.code(400);
+    return { error: "Enter at least one username|password line" };
+  }
+
+  const rows = createAccountsBulk(toCreate);
+  if (rows.length > 0) {
+    logAccess(req, "account-change", {
+      ok: true,
+      message: `Bulk added ${plural(rows.length, "account")}`,
+    });
+  }
+  if (rows.length === 0 && errors.length > 0 && skipped.length === 0) {
+    reply.code(400);
+    return { error: errors[0]!.reason, created: [], skipped, errors };
+  }
+  const primaryId = primaryAccountId();
+  reply.code(rows.length > 0 ? 201 : 200);
+  return {
+    created: rows.map((r) => accountDto(r, primaryId)),
+    skipped,
+    errors,
+  };
+});
 
 /**
  * Ubah akun: label/email/password (khusus akun buatan dashboard) dan
@@ -455,9 +539,9 @@ app.put<{ Params: { id: string }; Body: { label?: unknown; email?: unknown; pass
     }
     if (req.body?.email !== undefined) {
       const email = typeof req.body.email === "string" ? req.body.email.trim() : "";
-      if (!validEmail(email)) {
+      if (!validLogin(email)) {
         reply.code(400);
-        return { error: "Enter a valid email address" };
+        return { error: "Enter a valid username or email (no spaces)" };
       }
       const other = accountByEmail(email);
       if (other && other.id !== a.id) {

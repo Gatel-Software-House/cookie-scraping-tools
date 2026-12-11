@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Login } from "@/pages/Login";
 import { Dashboard } from "@/pages/Dashboard";
 import { AccountPage } from "@/pages/AccountPage";
+import { AccountsPage } from "@/pages/AccountsPage";
 import { AppsPage } from "@/pages/AppsPage";
 import { CdnPage } from "@/pages/CdnPage";
 import { LogsPage } from "@/pages/LogsPage";
@@ -32,7 +33,7 @@ export function App() {
   const theme = useThemeState();
   const [me, setMe] = useState<MeDto | null | undefined>(undefined); // undefined = masih dicek
   const [path, setPath] = useState(() => window.location.pathname);
-  // Pesan di halaman login setelah sesi berakhir sendiri (bukan logout manual).
+  const [accountReturnTo, setAccountReturnTo] = useState("/dashboard");
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   // Hanya sesi yang tadinya aktif yang bisa "berakhir". Pengunjung baru juga
   // mendapat 401 dari /api/me, tapi dia tidak boleh melihat pesan sesi habis.
@@ -114,7 +115,16 @@ export function App() {
   const accountId = parseAccountId(path);
   let page: React.ReactNode;
   if (accountId) {
-    page = <AccountPage accountId={accountId} onBack={() => navigate("/dashboard")} />;
+    page = <AccountPage accountId={accountId} onBack={() => navigate(accountReturnTo)} />;
+  } else if (path === "/akun" && isAdmin) {
+    page = (
+      <AccountsPage
+        onOpenAccount={(id) => {
+          setAccountReturnTo("/akun");
+          navigate(`/accounts/${encodeURIComponent(id)}`);
+        }}
+      />
+    );
   } else if (path === "/apps" || path.startsWith("/apps/")) {
     const appsAccountId = parseAppsAccountId(path);
     page = <AppsPage accountId={appsAccountId} onSelectAccount={(id) => navigate(`/apps/${encodeURIComponent(id)}`)} />;
@@ -128,7 +138,16 @@ export function App() {
   } else if (path === "/tutorial") {
     page = <TutorialPage />;
   } else {
-    page = <Dashboard onOpenAccount={(id) => navigate(`/accounts/${encodeURIComponent(id)}`)} onOpenLogs={() => navigate("/logs")} />;
+    page = (
+      <Dashboard
+        onOpenAccount={(id) => {
+          setAccountReturnTo("/dashboard");
+          navigate(`/accounts/${encodeURIComponent(id)}`);
+        }}
+        onOpenLogs={() => navigate("/logs")}
+        onOpenAccounts={() => navigate("/akun")}
+      />
+    );
   }
 
   return (

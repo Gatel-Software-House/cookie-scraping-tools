@@ -15,6 +15,18 @@ export interface AccountDto {
   source: "env" | "ui";
 }
 
+export interface BulkAccountIssueDto {
+  line: number;
+  username: string;
+  reason: string;
+}
+
+export interface BulkAccountResultDto {
+  created: AccountDto[];
+  skipped: BulkAccountIssueDto[];
+  errors: BulkAccountIssueDto[];
+}
+
 export type BackupItemOutcome = "fetched" | "capped" | "error";
 
 export interface BackupItemResultDto {
@@ -310,6 +322,8 @@ export const api = {
   account: (accountId: string) => req<AccountDto>(`/api/accounts/${accountId}`),
   createAccount: (data: { label?: string; email: string; password: string; active?: boolean }) =>
     req<AccountDto>("/api/accounts", { method: "POST", body: JSON.stringify(data) }),
+  bulkCreateAccounts: (data: { lines: string; active?: boolean }) =>
+    req<BulkAccountResultDto>("/api/accounts/bulk", { method: "POST", body: JSON.stringify(data) }),
   updateAccount: (accountId: string, patch: { label?: string; email?: string; password?: string; active?: boolean }) =>
     req<AccountDto>(`/api/accounts/${accountId}`, { method: "PUT", body: JSON.stringify(patch) }),
   deleteAccount: (accountId: string) => req<{ ok: true }>(`/api/accounts/${accountId}`, { method: "DELETE" }),

@@ -118,15 +118,15 @@ export function AccountFormDialog({
             />
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="acc-email">Email</Label>
+            <Label htmlFor="acc-email">Email / Username</Label>
             <Input
               id="acc-email"
-              type="email"
+              type="text"
               autoComplete="off"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="name@example.com"
+              placeholder="name@example.com or username"
             />
           </div>
           <div className="flex flex-col gap-1.5">
