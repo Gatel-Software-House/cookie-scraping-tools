@@ -164,15 +164,28 @@ function dashboardMock(): string {
     <div class="m-main">
       ${mobileTabs}
       <div class="m-pane active" data-mock-pane="dashboard">
-        ${head("Dashboard", "Active sessions only, always up to date", `${icon("refresh", 12)}<span>Refresh All</span>`)}
+        ${head("Dashboard", "Live, updated 4s ago", `${icon("refresh", 12)}<span>Refresh all</span>`)}
         <div class="m-body">
-          <div class="m-stats">
-            <div class="m-stat"><div><small>Accounts</small><b>14</b></div><span class="m-ic">${icon("users", 14)}</span></div>
-            <div class="m-stat"><div><small>Active</small><b>11</b></div><span class="m-ic ok">${icon("circleCheck", 14)}</span></div>
-            <div class="m-stat"><div><small>Needs attention</small><b class="err">2</b></div><span class="m-ic err">${icon("alert", 14)}</span></div>
+          <div class="m-kpi-strip">
+            <div class="m-kpi"><small>Accounts</small><b>14</b><span>2 disabled</span></div>
+            <div class="m-kpi"><small>Active sessions</small><b>11 <i>/ 12</i></b><span>Next expiry in 4h</span><div class="m-kpi-bar"><i style="width:92%"></i></div></div>
+            <div class="m-kpi"><small>Needs attention</small><b class="err">1</b><span>Expired or sign-in failed</span></div>
+            <div class="m-kpi"><small>Worker runs, 24h</small><b>186</b><span>All successful</span></div>
           </div>
+
           <div class="m-card">
-            <div class="m-card-h"><b>Active accounts</b><span class="m-search">${icon("search", 11)}Search name or email</span></div>
+            <div class="m-card-h"><b>Session expiry</b><span class="m-muted">Soonest first</span></div>
+            <div class="m-runway-scale"><span></span><div><b class="now">Now</b><span>+20d</span><span>+40d</span><span>+60d</span><span>+80d</span></div><span></span></div>
+            <div class="m-runway-row"><span class="m-runway-lbl"><b>Account 4</b><small>user4@portal.id</small></span><span class="m-runway-track"><i class="soon" style="width:8%"></i></span><b class="m-runway-left soon">4h</b></div>
+            <div class="m-runway-row"><span class="m-runway-lbl"><b>Account 2</b><small>user2@portal.id</small></span><span class="m-runway-track"><i style="width:18%"></i></span><b class="m-runway-left">7d</b></div>
+            <div class="m-runway-row"><span class="m-runway-lbl"><b>Account 1 <em class="m-tag">Primary</em></b><small>user1@portal.id</small></span><span class="m-runway-track"><i style="width:78%"></i></span><b class="m-runway-left">61d</b></div>
+          </div>
+
+          <div class="m-card">
+            <div class="m-card-h">
+              <b>Active accounts</b>
+              <div class="m-card-tools"><span class="m-search">${icon("search", 11)}Search name or email</span><span class="m-btn-brand">Manage accounts</span></div>
+            </div>
             <div class="m-table">
               <div class="m-tr m-th"><span>Account</span><span>Status</span><span class="m-hide">Checked</span><span class="m-hide">Session</span><span class="m-hide">Apps</span><span class="m-right">Actions</span></div>
               ${activeRows
@@ -190,14 +203,32 @@ function dashboardMock(): string {
             </div>
             <div class="m-pag"><span>1–10 of 11 accounts</span><span><i class="on">1</i><i>2</i></span></div>
           </div>
-          <div class="m-card m-activity">
-            <div class="m-card-h"><b>Recent runs</b><span class="m-link">Open logs</span></div>
-            ${activity
-              .map(
-                ([ok, acc, msg, t]) =>
-                  `<div class="m-act"><span class="m-dot ${ok ? "ok" : "err"}"></span><b>${acc}</b><span class="m-muted">${msg}</span><span class="m-time">${t} ago</span></div>`,
-              )
-              .join("")}
+
+          <div class="m-dash-bottom m-activity">
+            <div class="m-card">
+              <div class="m-card-h"><b>Worker activity</b><div class="m-pills"><i class="on">24h</i><i>7d</i></div></div>
+              <div class="m-chart">
+                ${[
+                  [45, 0], [65, 0], [38, 12], [52, 0], [74, 0], [42, 0], [68, 0], [88, 0],
+                  [54, 10], [60, 0], [72, 0], [48, 0], [82, 0], [70, 0], [92, 0], [64, 0],
+                ]
+                  .map(
+                    ([ok, fail]) =>
+                      `<span class="m-col">${fail > 0 ? `<i class="fail" style="height:${fail}%"></i>` : ""}<i class="ok" style="height:${ok}%"></i></span>`,
+                  )
+                  .join("")}
+              </div>
+              <div class="m-chart-leg"><span><i class="ok"></i>Successful</span><span><i class="fail"></i>Failed</span><span class="m-time">Now</span></div>
+            </div>
+            <div class="m-card">
+              <div class="m-card-h"><b>Recent runs</b><span class="m-link">Open logs</span></div>
+              ${activity
+                .map(
+                  ([ok, acc, msg, t]) =>
+                    `<div class="m-run-row"><span class="m-ic-sm ${ok ? "ok" : "err"}">${icon(ok ? "circleCheck" : "alert", 11)}</span><div><b>${acc}</b><span class="m-muted">${msg}</span></div><span class="m-time">${t} ago</span></div>`,
+                )
+                .join("")}
+            </div>
           </div>
         </div>
       </div>
@@ -514,11 +545,40 @@ h1{margin:0 auto;max-width:54rem;font-size:clamp(2.3rem,6.4vw,4.6rem);line-heigh
 .m-btn{display:inline-flex;align-items:center;gap:.4em;padding:.45em .9em;border-radius:999px;background:#271f36;font-size:.72em;font-weight:600}
 .m-avatar{display:grid;place-content:center;width:2em;height:2em;border-radius:50%;background:var(--brand);color:#052a1f;font-size:.65em;font-weight:700}
 .m-body{display:grid;gap:1em;padding:1.3em 1.4em 1.5em}
-.m-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:.9em}
-.m-stat{display:flex;align-items:center;justify-content:space-between;padding:.9em 1em;border-radius:.8em;background:var(--card);border:1px solid var(--line)}
-.m-stat small{display:block;font-size:.7em;color:var(--muted)}.m-stat b{font-size:1.6em;letter-spacing:-.02em}.m-stat b.err{color:#ff8399}
-.m-ic{display:grid;place-content:center;width:2.3em;height:2.3em;border-radius:.6em;background:#173a30;color:var(--brand)}
-.m-ic.ok{background:#133a2e;color:#8de6c1}.m-ic.err{background:rgb(255 131 153/.12);color:#ff8399}
+.m-kpi-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));overflow:hidden;border-radius:.8em;background:var(--card);border:1px solid var(--line)}
+.m-kpi{display:flex;flex-direction:column;gap:.2em;padding:.75em .9em;border-left:1px solid var(--line)}
+.m-kpi:first-child{border-left:0}
+.m-kpi small{font-size:.66em;color:var(--muted)}
+.m-kpi b{font-size:1.35em;letter-spacing:-.02em;line-height:1.15}
+.m-kpi b i{font-style:normal;font-size:.62em;font-weight:500;color:var(--muted)}
+.m-kpi b.err{color:#ff8399}
+.m-kpi span{font-size:.62em;color:var(--muted)}
+.m-kpi-bar{height:.28em;border-radius:999px;background:#271f36;overflow:hidden;margin-top:.15em}
+.m-kpi-bar i{display:block;height:100%;border-radius:inherit;background:var(--brand)}
+.m-runway-scale{display:grid;grid-template-columns:9.5em 1fr 2.8em;gap:.7em;align-items:center;font-size:.6em;color:var(--muted);margin-bottom:.3em}
+.m-runway-scale div{display:flex;justify-content:space-between}.m-runway-scale .now{color:var(--brand)}
+.m-runway-row{display:grid;grid-template-columns:9.5em 1fr 2.8em;gap:.7em;align-items:center;padding:.3em 0}
+.m-runway-lbl{min-width:0}.m-runway-lbl b{display:flex;align-items:center;gap:.3em;font-size:.72em;white-space:nowrap}.m-runway-lbl em{font-style:normal}.m-runway-lbl small{display:block;font-size:.6em;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-runway-track{position:relative;display:flex;align-items:center;height:1.15em;border-left:2px solid var(--brand);background:repeating-linear-gradient(90deg,transparent 0 24.8%,rgb(255 255 255/.06) 24.8% 25%)}
+.m-runway-track i{display:block;height:.55em;border-radius:0 999px 999px 0;background:var(--brand)}
+.m-runway-track i.soon{background:#f6c453}
+.m-runway-left{text-align:right;font-size:.72em;font-variant-numeric:tabular-nums}.m-runway-left.soon{color:#f6c453}
+.m-card-tools{display:flex;align-items:center;gap:.45em}
+.m-btn-brand{padding:.35em .75em;border-radius:.45em;background:var(--brand);color:#052a1f;font-size:.65em;font-weight:700;white-space:nowrap}
+.m-dash-bottom{display:grid;grid-template-columns:1.1fr 1fr;gap:.9em;align-items:start}
+.m-chart{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:.25em;align-items:end;height:5.4em;padding:.4em 0;border-bottom:1px solid var(--line)}
+.m-col{display:flex;flex-direction:column;justify-content:flex-end;height:100%;gap:1px}
+.m-col i{display:block;width:100%;border-radius:2px 2px 0 0}
+.m-col i.ok{background:var(--brand)}.m-col i.fail{background:#ff8399;border-radius:2px 2px 0 0}
+.m-chart-leg{display:flex;align-items:center;gap:.8em;margin-top:.55em;font-size:.62em;color:var(--muted)}
+.m-chart-leg span{display:inline-flex;align-items:center;gap:.35em}
+.m-chart-leg i{display:inline-block;width:.65em;height:.65em;border-radius:2px}
+.m-chart-leg i.ok{background:var(--brand)}.m-chart-leg i.fail{background:#ff8399}.m-chart-leg .m-time{margin-left:auto}
+.m-ic-sm{display:grid;place-content:center;width:1.9em;height:1.9em;border-radius:.45em;flex:none}
+.m-ic-sm.ok{background:#133a2e;color:#8de6c1}.m-ic-sm.err{background:rgb(255 131 153/.14);color:#ff8399}
+.m-run-row{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:.6em;padding:.45em 0;border-top:1px solid rgb(46 37 66/.7);font-size:.7em}
+.m-run-row:first-of-type{border-top:0}
+.m-run-row b{display:block}.m-run-row .m-muted{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .m-card{padding:1em 1.1em;border-radius:.8em;background:var(--card);border:1px solid var(--line)}
 .m-card-h{display:flex;align-items:center;justify-content:space-between;gap:1em;margin-bottom:.6em}
 .m-card-h b{font-size:.85em}
@@ -566,10 +626,16 @@ h1{margin:0 auto;max-width:54rem;font-size:clamp(2.3rem,6.4vw,4.6rem);line-heigh
   .screen{grid-template-columns:1fr;font-size:3cqw}
   .m-side{display:none}
   .m-tabs{display:flex}
-  .m-hide{display:none}
+  .m-hide,.m-btn-brand{display:none}
+  .m-kpi-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .m-kpi:nth-child(3){border-left:0;border-top:1px solid var(--line)}
+  .m-kpi:nth-child(4){border-top:1px solid var(--line)}
+  .m-runway-scale{display:none}
+  .m-runway-row{grid-template-columns:1fr auto}
+  .m-runway-track{grid-column:1 / -1;grid-row:2}
   .m-tr{grid-template-columns:1.3fr 1fr 1.4fr}
-  .m-grid2,.m-apps{grid-template-columns:1fr}
-  .m-stats{gap:.6em}
+  .m-grid2,.m-apps,.m-dash-bottom{grid-template-columns:1fr}
+  .m-activity{display:none}
   .m-btn span{display:none}
 }
 
