@@ -311,6 +311,25 @@ and only then removes the upload row with `deleteUploadAction`. If the matching
 storage record cannot be found, the API fails instead of reporting a fake
 success and leaving the CDN object behind.
 
+### Prefixes that cannot be deleted through the portal
+
+Live probing of every `createServerReference` action and REST endpoint in both
+portals shows only `listStorageAction`/`deleteStorageFileAction` (PPE) and
+`listUploadsAction`/`deleteUploadAction` (PPE presentation). Everything else is
+read-only:
+
+| Prefix | Why it cannot be deleted |
+| --- | --- |
+| `cdn-ppe.premiumportal.id/be/reports/...`, `cdn-ppe.premiumportal.id/similarity-checker/...` | Similarity reports are only exposed by `listSimilarityHistoryAction`/`getSimilarityDetailAction`. Deleting the history row (`deleteHistoryAction`, `deleteBulkHistoryAction`) returns success but the PDF stays reachable (verified with a cache-busted `GET`, still `200`). No file-delete action exists. |
+| `cdn.premiumportal.id/be/reports/...`, `cdn.premiumportal.id/be/uploads/tii/final/...` | Turnitins.ai exposes only `isTurnitinAIActive`, `getTurnitinsAIUserQuota`, `getTurnitinsAIDocuments`, `submitTurnitinsAI`. There is no delete action, and a raw `DELETE` on the CDN URL returns S3 `AccessDenied`. |
+| `cdn.premiumportal.id/be/uploads/types/...` | Static app/catalog logos, not owned by an account and not listed by any API. |
+| Main portal (`premiumportal.id`) | Has no storage/presentation API at all (`/dashboard/setting` and `/dashboard/presentation` return `404`). |
+
+The `/cdn` page therefore lists only PPE storage files and presentation
+uploads, because those are the only records whose R2 objects can actually be
+removed. Generated reports stay orphaned in R2 until the portal ships its own
+delete endpoint.
+
 Cloudflare's edge cache may keep serving a previously fetched file until its TTL
 expires even though the R2 object is already gone. Append a cache-busting query
 (e.g. `?v=<timestamp>`) to confirm the origin is deleted; the portal exposes no
