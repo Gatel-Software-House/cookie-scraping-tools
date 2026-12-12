@@ -33,6 +33,8 @@ export const FEATURES = [
   "Per-app cookie scraping and fetching from the app catalog",
   "Cookies are encrypted with AES-256-GCM before they are stored",
   "Admin and user accounts, with a history of sign-ins and cookie access",
+  "AI assistant with streaming answers, image and PDF attachments, and rendered Markdown plus LaTeX math",
+  "Admin-only Coding Portal that issues one multi-model API key with usage analytics and request history",
 ];
 
 export const FAQ: [question: string, answer: string][] = [

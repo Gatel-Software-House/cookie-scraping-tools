@@ -43,6 +43,16 @@ const PATHS = {
     '<path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5"/><path d="M8.5 8.5v.01"/><path d="M16 15.5v.01"/><path d="M12 12v.01"/><path d="M11 17v.01"/><path d="M7 14v.01"/>',
   hardDrive:
     '<line x1="22" x2="2" y1="12" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" x2="6.01" y1="16" y2="16"/><line x1="10" x2="10.01" y1="16" y2="16"/>',
+  sparkles:
+    '<path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/><path d="M5 3v4"/><path d="M19 17v4"/><path d="M3 5h4"/><path d="M17 19h4"/>',
+  chat:
+    '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  code:
+    '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+  image:
+    '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+  sigma:
+    '<path d="M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2"/>',
 } as const;
 
 const icon = (name: keyof typeof PATHS, size = 20) =>
@@ -90,6 +100,7 @@ const PAGES: [icon: keyof typeof PATHS, title: string, text: string][] = [
   ["dashboard", "Dashboard", "Active sessions at a glance: expiry runway, status, pagination, and one-click JSON copy."],
   ["key", "Accounts", "Manage accounts, bulk import username|password, toggle status, and run session checks."],
   ["grid", "Apps", "Search accounts with a compact dropdown, browse app catalogs, and fetch cookies per item."],
+  ["sparkles", "AI Tools", "Nine in-dashboard assistants: chat with images, grammar, paraphrase, research citations, translation, and admin-only gateway keys."],
   ["hardDrive", "CDN storage", "Upload and manage images, video, and audio assets linked to each portal account."],
   ["scroll", "Logs", "Sign-ins, cookie access, and worker activity, filterable by IP address."],
   ["users", "Users", "Create users with an optional expiry date and set how long a session lasts."],
@@ -110,6 +121,8 @@ const MINI_FEATURES: [icon: keyof typeof PATHS, title: string, text: string][] =
   ["key", "One active session", "A new sign-in replaces the old one everywhere."],
   ["phone", "Any screen", "Built for phones, tablets, and wide monitors."],
   ["moon", "Light and dark", "Follows your system theme, or pick your own."],
+  ["chat", "Paste, drag, send", "Attach screenshots with Ctrl+V or drop files straight into the chat."],
+  ["code", "Coding Portal, admin-only", "Issue one multi-model API key and watch usage per model."],
 ];
 
 // ---------- potongan HTML ----------
@@ -120,6 +133,7 @@ function dashboardMock(): string {
     ["dashboard", "dashboard", "Dashboard"],
     ["accounts", "key", "Accounts"],
     ["apps", "grid", "Apps"],
+    ["tools", "sparkles", "AI Tools"],
     ["cdn", "hardDrive", "CDN storage"],
     ["logs", "scroll", "Logs"],
     ["users", "users", "Users"],
@@ -292,6 +306,36 @@ function dashboardMock(): string {
         </div>
       </div>
 
+      <div class="m-pane" data-mock-pane="tools" hidden>
+        ${head("AI Tools", "Chat, coding keys, grammar, research, translation", `${icon("sparkles", 12)}<span>Open on PPE</span>`)}
+        <div class="m-body">
+          <div class="m-tools">
+            ${(
+              [
+                ["chat", "AI Chat", "Streaming answers, images & files", true],
+                ["code", "Coding Portal", "API keys and usage (admin)", false],
+                ["sigma", "Grammar & Paraphrase", "Fix or rewrite any text", false],
+              ] as [keyof typeof PATHS, string, string, boolean][]
+            )
+              .map(
+                ([ic, name, meta, on]) =>
+                  `<div class="m-tool${on ? " on" : ""}"><span class="m-tool-ic">${icon(ic, 13)}</span><div><b>${name}</b><small>${meta}</small></div></div>`,
+              )
+              .join("")}
+          </div>
+          <div class="m-card m-chat">
+            <div class="m-card-h"><b>AI Chat Assistant</b><span class="m-muted">Typing…</span></div>
+            <div class="m-bubble user">Explain the Euler identity with a formula.</div>
+            <div class="m-bubble ai">
+              <p>Euler's identity ties five constants together:</p>
+              <div class="m-math">e<sup>iπ</sup> + 1 = 0</div>
+              <div class="m-files"><span>${icon("image", 11)}screenshot.png</span><span>${icon("download", 11)}notes.md</span></div>
+            </div>
+            <div class="m-composer">${icon("image", 11)}<span>Ctrl+V to paste a screenshot, drag files here…</span>${icon("arrow", 11)}</div>
+          </div>
+        </div>
+      </div>
+
       <div class="m-pane" data-mock-pane="cdn" hidden>
         ${head("CDN storage", "Upload and manage images, video, and audio", `${icon("refresh", 12)}<span>Reload</span>`)}
         <div class="m-body">
@@ -427,6 +471,20 @@ function features(): string {
       <div class="viz roles">
         <div class="role admin"><b>Admin</b><span>Accounts · Users · Logs · Settings</span></div>
         <div class="role"><b>User</b><span>View accounts · Fetch cookies</span></div>
+      </div>
+    </article>
+    <article class="card wide reveal" style="--d:80ms">
+      <span class="ficon">${icon("sparkles")}</span>
+      <h3>AI tools built into the dashboard</h3>
+      <p>Chat with pasted screenshots, check grammar, paraphrase, research citations, and translate files — the same provider accounts, no extra sign-in.</p>
+      <div class="viz chatviz">
+        <div class="cv-row user"><span>Explain the Euler identity with a formula.</span></div>
+        <div class="cv-row ai">
+          <span class="cv-text">Euler's identity ties five constants together:</span>
+          <span class="cv-math">e<sup>iπ</sup>&nbsp;+&nbsp;1&nbsp;=&nbsp;0</span>
+          <span class="cv-files"><i>${icon("image", 11)}screenshot.png</i><i>${icon("download", 11)}notes.md</i></span>
+        </div>
+        <div class="cv-strip"><span class="cv-chip">${icon("chat", 11)}Chat</span><span class="cv-chip">${icon("sigma", 11)}Grammar</span><span class="cv-chip">${icon("code", 11)}Gateway keys</span><span class="cv-typing">Typing<i></i><i></i><i></i></span></div>
       </div>
     </article>
     <article class="card wide reveal">
@@ -622,6 +680,25 @@ h1{margin:0 auto;max-width:54rem;font-size:clamp(2.3rem,6.4vw,4.6rem);line-heigh
 .m-card-f{display:flex;align-items:center;justify-content:space-between;margin-top:.4em}
 .m-meter{height:.45em;border-radius:999px;background:#271f36;overflow:hidden}
 .m-meter i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#3ccf9f,#7fe7c3)}
+.m-tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.55em}
+.m-tool{display:flex;align-items:center;gap:.55em;min-width:0;padding:.55em .7em;border-radius:.65em;border:1px solid var(--line);background:rgb(255 255 255/.025)}
+.m-tool.on{border-color:rgb(95 224 181/.45);background:rgb(60 207 159/.09)}
+.m-tool-ic{display:grid;place-content:center;width:2.1em;height:2.1em;border-radius:.45em;background:#271f36;color:var(--brand);flex:none}
+.m-tool b{display:block;font-size:.74em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-tool small{display:block;font-size:.6em;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-chat{display:flex;flex-direction:column;gap:.55em;font-size:.8em}
+.m-bubble{max-width:88%;padding:.55em .8em;border-radius:.8em;font-size:.92em;line-height:1.45}
+.m-bubble.user{align-self:flex-end;background:linear-gradient(135deg,#2f9f78,#1c6b4f);color:#eafff5}
+.m-bubble.ai{align-self:flex-start;background:rgb(255 255 255/.05);border:1px solid var(--line)}
+.m-bubble p{margin:0 0 .3em}
+.m-math{display:inline-block;padding:.25em .6em;border-radius:.4em;background:#09060e;border:1px solid rgb(255 255 255/.09);font-family:"Geist Mono Variable","Geist Mono",ui-monospace,monospace;font-size:1.05em;color:#c3b0ff}
+.m-math sup{font-size:.62em}
+.m-files{display:flex;flex-wrap:wrap;gap:.4em;margin-top:.45em}
+.m-files span{display:inline-flex;align-items:center;gap:.35em;padding:.2em .55em;border-radius:999px;background:rgb(255 255 255/.05);border:1px solid var(--line);font-size:.72em;color:var(--muted)}
+.m-files span svg{color:var(--brand)}
+.m-composer{display:flex;align-items:center;gap:.5em;padding:.5em .8em;border-radius:.7em;border:1px solid var(--line);background:rgb(255 255 255/.03);color:var(--muted);font-size:.74em}
+.m-composer span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-composer svg:last-child{color:var(--brand)}
 @container (max-width:640px){
   .screen{grid-template-columns:1fr;font-size:3cqw}
   .m-side{display:none}
@@ -711,6 +788,29 @@ h2{margin:0 auto;max-width:44rem;font-size:clamp(1.8rem,4vw,2.75rem);line-height
 .js .attempts i{opacity:.15;transition:opacity .4s ease var(--d)}
 .js .in .attempts i{opacity:1}
 .attempts span{margin-left:auto;padding:.2rem .6rem;border-radius:999px;background:rgb(255 131 153/.12);color:#fca5a5;font:600 12.5px "Geist Mono Variable","Geist Mono",ui-monospace,monospace}
+.chatviz{display:grid;gap:.55rem;margin:1.4rem 0 0}
+.cv-row{display:flex}
+.cv-row span{max-width:80%;padding:.5rem .8rem;border-radius:.8rem;font-size:13.5px;line-height:1.5}
+.cv-row.user{justify-content:flex-end}
+.cv-row.user span{background:linear-gradient(135deg,#2f9f78,#1c6b4f);color:#eafff5}
+.cv-row.ai{justify-content:flex-start}
+.cv-row.ai span{background:rgb(255 255 255/.045);border:1px solid rgb(255 255 255/.07)}
+.cv-row.ai span+span{margin-top:.4rem;max-width:80%}
+.cv-text{display:block}
+.cv-math{display:inline-block;align-self:baseline;padding:.15rem .55rem;border-radius:.45rem;background:#09060e;border:1px solid rgb(255 255 255/.09);font-family:"Geist Mono Variable","Geist Mono",ui-monospace,monospace;color:#c3b0ff}
+.cv-math sup{font-size:.7em}
+.cv-files{display:flex;flex-wrap:wrap;gap:.4rem}
+.cv-files i{display:inline-flex;align-items:center;gap:.3rem;padding:.2rem .6rem;border-radius:999px;background:rgb(255 255 255/.05);border:1px solid rgb(255 255 255/.08);font-size:12px;font-style:normal;color:rgb(239 234 246/.65)}
+.cv-files svg{color:#7fe7c3}
+.cv-strip{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;margin-top:.35rem;padding-top:.8rem;border-top:1px solid rgb(255 255 255/.06)}
+.cv-chip{display:inline-flex;align-items:center;gap:.35rem;padding:.25rem .7rem;border-radius:999px;border:1px solid rgb(255 255 255/.1);background:rgb(255 255 255/.04);font-size:12.5px}
+.cv-chip svg{color:#7fe7c3}
+.cv-typing{display:inline-flex;align-items:center;gap:.15rem;margin-left:auto;padding:.25rem .7rem;border-radius:999px;background:rgb(60 207 159/.1);color:#7fe7c3;font-size:12.5px;font-weight:600}
+.cv-typing i{width:.3rem;height:.3rem;border-radius:50%;background:#7fe7c3;animation:cv-blink 1.2s infinite}
+.cv-typing i:nth-child(2){animation-delay:.2s}
+.cv-typing i:nth-child(3){animation-delay:.4s}
+@keyframes cv-blink{0%,100%{opacity:.25}50%{opacity:1}}
+@media (prefers-reduced-motion:reduce){.cv-typing i{animation:none}}
 
 .minis{display:grid;gap:1rem;margin:1rem 0 0;padding:0;list-style:none}
 @media (min-width:640px){.minis{grid-template-columns:repeat(2,1fr)}}
@@ -936,7 +1036,7 @@ export function renderLanding(base: string, fonts: LandingFonts = {}, signedIn =
 
       <section class="block wrap" aria-labelledby="pages-h">
         <span class="eyebrow reveal">Inside the app</span>
-        <h2 id="pages-h" class="reveal">Seven pages, zero clutter</h2>
+        <h2 id="pages-h" class="reveal">Eight pages, zero clutter</h2>
         <p class="sub reveal">Each page does one job well, on desktop and on your phone.</p>
         <ul class="pages">
           ${PAGES.map(
