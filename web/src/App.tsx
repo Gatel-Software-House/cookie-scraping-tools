@@ -1,20 +1,25 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Login } from "@/pages/Login";
-import { Dashboard } from "@/pages/Dashboard";
-import { AccountPage } from "@/pages/AccountPage";
-import { AccountsPage } from "@/pages/AccountsPage";
-import { AppsPage } from "@/pages/AppsPage";
-import { CdnPage } from "@/pages/CdnPage";
-import { ToolsPage } from "@/pages/ToolsPage";
-import { LogsPage } from "@/pages/LogsPage";
-import { TutorialPage } from "@/pages/TutorialPage";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { AppShell } from "@/components/AppShell";
-import { TutorialPromptDialog } from "@/components/TutorialPromptDialog";
-import { UsersPage } from "@/pages/UsersPage";
 import { api, type MeDto } from "@/lib/api";
 import { MeContext } from "@/lib/me";
 import { ThemeContext, useThemeState } from "@/lib/theme";
 import { toast } from "@/lib/toast";
+
+const LazyLogin = lazy(() => import("@/pages/Login").then((module) => ({ default: module.Login })));
+const LazyDashboard = lazy(() => import("@/pages/Dashboard").then((module) => ({ default: module.Dashboard })));
+const LazyAccountPage = lazy(() => import("@/pages/AccountPage").then((module) => ({ default: module.AccountPage })));
+const LazyAccountsPage = lazy(() => import("@/pages/AccountsPage").then((module) => ({ default: module.AccountsPage })));
+const LazyAppsPage = lazy(() => import("@/pages/AppsPage").then((module) => ({ default: module.AppsPage })));
+const LazyCdnPage = lazy(() => import("@/pages/CdnPage").then((module) => ({ default: module.CdnPage })));
+const LazyToolsPage = lazy(() => import("@/pages/ToolsPage").then((module) => ({ default: module.ToolsPage })));
+const LazyLogsPage = lazy(() => import("@/pages/LogsPage").then((module) => ({ default: module.LogsPage })));
+const LazyTutorialPage = lazy(() => import("@/pages/TutorialPage").then((module) => ({ default: module.TutorialPage })));
+const LazyUsersPage = lazy(() => import("@/pages/UsersPage").then((module) => ({ default: module.UsersPage })));
+const LazyTutorialPromptDialog = lazy(() => import("@/components/TutorialPromptDialog").then((module) => ({ default: module.TutorialPromptDialog })));
+
+function PageLoading() {
+  return <div className="min-h-full p-6" role="status" aria-label="Loading page"><div className="h-8 w-48 animate-pulse rounded-lg bg-muted" /></div>;
+}
 
 function parseAccountId(pathname: string): string | null {
   const m = /^\/accounts\/([^/]+)\/?$/.exec(pathname);
@@ -105,7 +110,8 @@ export function App() {
   if (!me) {
     return (
       <ThemeContext.Provider value={theme}>
-        <Login
+        <Suspense fallback={<div className="fixed inset-0 grid place-items-center bg-background" role="status" aria-label="Loading sign-in"><div className="h-8 w-48 animate-pulse rounded-lg bg-muted" /></div>}>
+        <LazyLogin
           notice={sessionNotice}
           onSuccess={(who) => {
             setSessionNotice(null);
@@ -114,6 +120,7 @@ export function App() {
             toast.success("Signed in", `Welcome, ${who.username}.`);
           }}
         />
+        </Suspense>
       </ThemeContext.Provider>
     );
   }
@@ -122,10 +129,10 @@ export function App() {
   const accountId = parseAccountId(path);
   let page: React.ReactNode;
   if (accountId) {
-    page = <AccountPage accountId={accountId} onBack={() => navigate(accountReturnTo)} />;
+    page = <LazyAccountPage accountId={accountId} onBack={() => navigate(accountReturnTo)} />;
   } else if (path === "/accounts" && isAdmin) {
     page = (
-      <AccountsPage
+      <LazyAccountsPage
         onOpenAccount={(id) => {
           setAccountReturnTo("/accounts");
           navigate(`/accounts/${encodeURIComponent(id)}`);
@@ -134,22 +141,22 @@ export function App() {
     );
   } else if (path === "/apps" || path.startsWith("/apps/")) {
     const appsAccountId = parseAppsAccountId(path);
-    page = <AppsPage accountId={appsAccountId} onSelectAccount={(id) => navigate(`/apps/${encodeURIComponent(id)}`)} />;
+    page = <LazyAppsPage accountId={appsAccountId} onSelectAccount={(id) => navigate(`/apps/${encodeURIComponent(id)}`)} />;
   } else if (path === "/cdn" || path.startsWith("/cdn/")) {
     const cdnAccountId = parseCdnAccountId(path);
-    page = <CdnPage accountId={cdnAccountId} onSelectAccount={(id) => navigate(`/cdn/${encodeURIComponent(id)}`)} />;
+    page = <LazyCdnPage accountId={cdnAccountId} onSelectAccount={(id) => navigate(`/cdn/${encodeURIComponent(id)}`)} />;
   } else if (path === "/tools" || path.startsWith("/tools/")) {
     const toolsAccountId = parseToolsAccountId(path);
-    page = <ToolsPage accountId={toolsAccountId} onSelectAccount={(id) => navigate(`/tools/${encodeURIComponent(id)}`)} onNavigate={navigate} />;
+    page = <LazyToolsPage accountId={toolsAccountId} onSelectAccount={(id) => navigate(`/tools/${encodeURIComponent(id)}`)} onNavigate={navigate} />;
   } else if (path === "/logs" && isAdmin) {
-    page = <LogsPage />;
+    page = <LazyLogsPage />;
   } else if (path === "/users" && isAdmin) {
-    page = <UsersPage />;
+    page = <LazyUsersPage />;
   } else if (path === "/tutorial") {
-    page = <TutorialPage />;
+    page = <LazyTutorialPage />;
   } else {
     page = (
-      <Dashboard
+      <LazyDashboard
         onOpenAccount={(id) => {
           setAccountReturnTo("/dashboard");
           navigate(`/accounts/${encodeURIComponent(id)}`);
@@ -164,8 +171,8 @@ export function App() {
     <ThemeContext.Provider value={theme}>
       <MeContext.Provider value={me}>
         <AppShell path={path} navigate={navigate} onLogout={handleLogout}>
-          <TutorialPromptDialog username={me.username} path={path} />
-          {page}
+          <Suspense fallback={null}><LazyTutorialPromptDialog username={me.username} path={path} /></Suspense>
+          <Suspense fallback={<PageLoading />}>{page}</Suspense>
         </AppShell>
       </MeContext.Provider>
     </ThemeContext.Provider>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -30,7 +30,6 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { Markdown } from "@/components/Markdown";
 import { PageHeader } from "@/components/PageHeader";
 import { AccountPicker, EmptyState, SearchField } from "@/components/filters";
 import { Badge } from "@/components/ui/badge";
@@ -60,6 +59,8 @@ import { useIsAdmin } from "@/lib/me";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { buildGatewayDailyUsage, isGatewaySuccess, summarizeGatewayLogs } from "@/lib/gateway";
+
+const Markdown = lazy(() => import("@/components/Markdown").then((module) => ({ default: module.Markdown })));
 
 type ToolId =
   | "chat"
@@ -1555,7 +1556,9 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
                         <Sparkles className="size-3.5" />
                       </div>
                       <div className="min-w-0 flex-1 space-y-1.5">
-                        <Markdown content={m.content ?? ""} />
+                        <Suspense fallback={<div className="h-6 w-32 animate-pulse rounded bg-muted" aria-label="Rendering response" />}>
+                          <Markdown content={m.content ?? ""} />
+                        </Suspense>
                         {attachments.length > 0 && (
                           <div className="flex flex-wrap gap-2 pt-1">
                             {attachments.map((f, i) => (

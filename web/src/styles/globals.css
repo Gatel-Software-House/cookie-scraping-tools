@@ -127,11 +127,13 @@
     radial-gradient(50rem 32rem at -10% 110%, color-mix(in srgb, var(--highlight) 10%, transparent), transparent 60%);
 }
 
-/* Keep app root viewport-sized even when its only child is positioned. */
+/* Keep app root viewport-sized even when its only child is positioned.
+   `auto` (bukan `hidden`) supaya halaman tanpa shell, seperti login di layar
+   pendek, tetap bisa di-scroll. */
 #root {
   position: fixed;
   inset: 0;
-  overflow: hidden;
+  overflow: auto;
 }
 
 /* `bg-background` dipakai pada elemen full-layar yang opaque (shell, halaman
