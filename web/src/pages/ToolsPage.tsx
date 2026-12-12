@@ -2,20 +2,22 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowLeftRight,
+  ArrowUp,
   BookOpen,
   Check,
   Code2,
   Copy,
   ExternalLink,
   FileSearch,
+  Globe,
   KeyRound,
   Languages,
+  Lightbulb,
   MessageSquareText,
   PenLine,
   Plus,
   Presentation,
   RefreshCw,
-  Send,
   Sparkles,
   SpellCheck,
   Trash2,
@@ -552,7 +554,38 @@ function ParaphrasePanel({ accountId }: { accountId: string }) {
   );
 }
 
-// ---------- AI Chat & Research Assistant ----------
+// ---------- AI Chat & Research Assistant (Claude-style UI) ----------
+const CHAT_STARTERS = {
+  chat: [
+    "Ringkas artikel atau dokumen ini secara jelas",
+    "Buatkan kerangka esai akademik tentang AI",
+    "Perbaiki dan rapikan email profesional saya",
+  ],
+  research: [
+    "Cari referensi jurnal terbaru tentang machine learning",
+    "Bandingkan metodologi kualitatif vs kuantitatif",
+    "Buat tinjauan pustaka singkat dengan sitasi APA",
+  ],
+};
+
+function TypingDots() {
+  return (
+    <div className="flex items-start gap-3.5 py-2">
+      <div className="grid size-7 shrink-0 place-content-center rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400">
+        <Sparkles className="size-3.5 animate-pulse" />
+      </div>
+      <div className="flex items-center gap-2.5 pt-1.5">
+        <span className="inline-flex items-center gap-1" aria-label="Sedang mengetik">
+          <span className="size-1.5 rounded-full bg-amber-500/80 animate-bounce [animation-delay:0ms]" />
+          <span className="size-1.5 rounded-full bg-amber-500/80 animate-bounce [animation-delay:150ms]" />
+          <span className="size-1.5 rounded-full bg-amber-500/80 animate-bounce [animation-delay:300ms]" />
+        </span>
+        <span className="text-xs text-muted-foreground animate-pulse">Sedang mengetik…</span>
+      </div>
+    </div>
+  );
+}
+
 function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "chat" | "research" }) {
   const [items, setItems] = useState<PpeChatHistoryItemDto[] | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -561,6 +594,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
   const [sending, setSending] = useState(false);
   const [webSearch, setWebSearch] = useState(kind === "research");
   const [thinking, setThinking] = useState(false);
+  const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   const loadList = useCallback(async () => {
     try {
@@ -576,6 +610,10 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
     setMessages([]);
     void loadList();
   }, [loadList]);
+
+  useEffect(() => {
+    scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, sending]);
 
   async function openSession(id: string) {
     setActiveId(id);
@@ -603,10 +641,24 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
     }
   }
 
-  async function handleSend(e: React.FormEvent) {
-    e.preventDefault();
-    const content = prompt.trim();
-    if (!content) return;
+  async function handleDeleteSession(id: string) {
+    try {
+      if (kind === "chat") await api.ppeChatDelete(accountId, id);
+      else await api.ppeCitationDelete(accountId, id);
+      setItems((prev) => prev?.filter((x) => (x.resultId ?? x.id) !== id && x.id !== id) ?? null);
+      if (activeId === id) {
+        setActiveId(null);
+        setMessages([]);
+      }
+      toast.success("Session deleted");
+    } catch (err) {
+      toast.error("Failed to delete session", err instanceof Error ? err.message : "Unknown error");
+    }
+  }
+
+  async function sendMessage(rawText?: string) {
+    const content = (rawText ?? prompt).trim();
+    if (!content || sending) return;
     setSending(true);
     try {
       let convId = activeId;
@@ -620,7 +672,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
         void loadList();
       }
       setMessages((prev) => [...prev, { role: "user", content }]);
-      setPrompt("");
+      if (!rawText) setPrompt("");
       const replyRes = await api.ppeChatSend(accountId, convId, { content, webSearch, thinking });
       setMessages((prev) => [...prev, { role: "assistant", content: replyRes.reply || "(empty response)" }]);
     } catch (err) {
@@ -631,98 +683,188 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
   }
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
-      <Card className="h-fit">
-        <CardHeader className="pb-3 flex flex-row items-center justify-between">
-          <CardTitle className="text-sm">Sessions</CardTitle>
-          <Button size="sm" variant="outline" onClick={() => void handleNewSession()}>
-            <Plus className="size-3.5" />
-            New
-          </Button>
-        </CardHeader>
-        <CardContent className="max-h-96 overflow-y-auto">
+    <div className="grid gap-4 lg:grid-cols-[240px_1fr]">
+      {/* Claude-style compact history sidebar */}
+      <aside className="flex flex-col rounded-2xl border bg-card/70 p-3 h-[560px]">
+        <Button
+          variant="outline"
+          className="mb-3 w-full justify-start gap-2 rounded-xl border-dashed font-medium"
+          onClick={() => void handleNewSession()}
+        >
+          <Plus className="size-4 text-amber-500" />
+          New chat
+        </Button>
+        <div className="mb-1.5 px-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+          Recent
+        </div>
+        <div className="flex-1 overflow-y-auto pr-1">
           {!items ? (
-            <Skeleton className="h-24 w-full" />
+            <Skeleton className="h-24 w-full rounded-xl" />
           ) : items.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No sessions yet. Type a prompt to start.</p>
+            <p className="px-2 py-4 text-xs text-muted-foreground">No chats yet. Start below.</p>
           ) : (
-            <ul className="flex flex-col gap-1">
+            <ul className="flex flex-col gap-0.5">
               {items.map((it) => {
                 const targetId = it.resultId ?? it.id;
+                const active = activeId === targetId;
                 return (
-                  <li key={it.id} className="flex items-center gap-1">
+                  <li key={it.id} className="group flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => void openSession(targetId)}
                       className={cn(
-                        "flex-1 truncate rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-muted",
-                        activeId === targetId && "bg-muted font-medium",
+                        "flex-1 truncate rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
+                        active ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
                       )}
                     >
                       {it.title || "Untitled"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteSession(targetId)}
+                      aria-label="Delete session"
+                      className="hidden size-6 shrink-0 place-content-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive group-hover:grid"
+                    >
+                      <Trash2 className="size-3" />
                     </button>
                   </li>
                 );
               })}
             </ul>
           )}
-        </CardContent>
-      </Card>
+        </div>
+      </aside>
 
-      <Card className="flex flex-col">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base">{kind === "chat" ? "AI Chat Assistant" : "Research Assistant"}</CardTitle>
-          <CardDescription>
-            {kind === "chat" ? "Chat directly using the selected PPE account." : "Ask research questions with journal & citation context."}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-1 flex-col gap-3">
-          <div className="min-h-64 max-h-96 overflow-y-auto rounded-lg border bg-muted/20 p-3 space-y-3">
-            {messages.length === 0 ? (
-              <div className="flex h-52 items-center justify-center text-sm text-muted-foreground">
-                Start a conversation below.
+      {/* Claude-style centered editorial chat canvas */}
+      <div className="flex h-[560px] flex-col rounded-2xl border bg-card shadow-xs overflow-hidden">
+        <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+          <div className="mx-auto flex max-w-2xl flex-col gap-5">
+            {messages.length === 0 && !sending ? (
+              <div className="flex min-h-[320px] flex-col items-center justify-center text-center">
+                <div className="mb-4 grid size-12 place-content-center rounded-2xl bg-amber-500/12 text-amber-600 dark:text-amber-400">
+                  <Sparkles className="size-6" />
+                </div>
+                <h3 className="text-xl font-semibold tracking-tight">
+                  {kind === "chat" ? "How can I help you today?" : "What are you researching today?"}
+                </h3>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {kind === "chat" ? "AI Chat Assistant • Powered by PPE" : "Research Assistant • Journal, Paper & Citations"}
+                </p>
+                <div className="mt-6 flex flex-wrap justify-center gap-2">
+                  {CHAT_STARTERS[kind].map((starter) => (
+                    <button
+                      key={starter}
+                      type="button"
+                      onClick={() => void sendMessage(starter)}
+                      className="rounded-full border bg-background px-3.5 py-1.5 text-xs text-muted-foreground transition hover:border-amber-500/50 hover:text-foreground"
+                    >
+                      {starter}
+                    </button>
+                  ))}
+                </div>
               </div>
             ) : (
-              messages.map((m, idx) => (
-                <div
-                  key={m.id ?? idx}
+              <>
+                {messages.map((m, idx) =>
+                  m.role === "user" ? (
+                    <div key={m.id ?? idx} className="flex justify-end">
+                      <div className="max-w-[82%] rounded-2xl bg-muted/90 px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap text-foreground">
+                        {m.content}
+                      </div>
+                    </div>
+                  ) : (
+                    <div key={m.id ?? idx} className="group flex items-start gap-3.5">
+                      <div className="mt-0.5 grid size-7 shrink-0 place-content-center rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                        <Sparkles className="size-3.5" />
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="text-sm leading-relaxed whitespace-pre-wrap text-foreground">
+                          {m.content}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void copyText(m.content, "Response")}
+                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground opacity-0 transition hover:bg-muted hover:text-foreground group-hover:opacity-100"
+                        >
+                          <Copy className="size-3" />
+                          Copy
+                        </button>
+                      </div>
+                    </div>
+                  ),
+                )}
+                {sending && <TypingDots />}
+              </>
+            )}
+            <div ref={scrollEndRef} />
+          </div>
+        </div>
+
+        {/* Claude-style floating rounded composer */}
+        <div className="px-4 pb-4 pt-2 sm:px-8">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void sendMessage();
+            }}
+            className="mx-auto max-w-2xl rounded-2xl border bg-background p-3 shadow-xs transition focus-within:border-amber-500/50 focus-within:ring-2 focus-within:ring-amber-500/15"
+          >
+            <textarea
+              rows={2}
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void sendMessage();
+                }
+              }}
+              placeholder={kind === "chat" ? "Reply to AI Chat…" : "Ask a research question or search citations…"}
+              disabled={sending}
+              className="w-full resize-none bg-transparent text-sm outline-none placeholder:text-muted-foreground disabled:opacity-60"
+            />
+            <div className="mt-2 flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setWebSearch((v) => !v)}
                   className={cn(
-                    "rounded-lg px-3 py-2 text-sm whitespace-pre-wrap",
-                    m.role === "user" ? "ml-8 bg-brand text-white" : "mr-8 border bg-card",
+                    "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition",
+                    webSearch
+                      ? "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                      : "border-transparent bg-muted/60 text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  {m.content}
-                </div>
-              ))
-            )}
-          </div>
-
-          <form onSubmit={handleSend} className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <Switch checked={webSearch} onCheckedChange={setWebSearch} />
-                Web Search
-              </label>
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <Switch checked={thinking} onCheckedChange={setThinking} />
-                Thinking
-              </label>
-            </div>
-            <div className="flex gap-2">
-              <Input
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                placeholder={kind === "chat" ? "Ask anything…" : "Search papers, journals, or ask a research question…"}
-                disabled={sending}
-              />
-              <Button type="submit" disabled={sending || !prompt.trim()}>
-                <Send className="size-4" />
-                {sending ? "Sending…" : "Send"}
+                  <Globe className="size-3" />
+                  Web Search
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setThinking((v) => !v)}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition",
+                    thinking
+                      ? "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                      : "border-transparent bg-muted/60 text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <Lightbulb className="size-3" />
+                  Thinking
+                </button>
+              </div>
+              <Button
+                type="submit"
+                size="icon"
+                disabled={sending || !prompt.trim()}
+                className="size-8 rounded-full bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-40"
+                aria-label="Send message"
+              >
+                <ArrowUp className="size-4" />
               </Button>
             </div>
           </form>
-        </CardContent>
-      </Card>
+        </div>
+      </div>
     </div>
   );
 }
