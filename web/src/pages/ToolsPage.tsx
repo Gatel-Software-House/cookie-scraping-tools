@@ -1368,7 +1368,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
   const dragDepth = useRef(0);
   return (
     <div
-      className="relative grid min-h-[420px] gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[240px_1fr] lg:grid-rows-[minmax(0,1fr)]"
+      className="relative grid min-h-0 flex-1 grid-cols-1 gap-4 grid-rows-[auto_minmax(0,1fr)] lg:grid-cols-[240px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]"
       onDragEnter={(e) => {
         if (!e.dataTransfer.types.includes("Files")) return;
         dragDepth.current += 1;
@@ -1402,11 +1402,11 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
           </div>
         </div>
       )}
-      {/* Claude-style compact history sidebar */}
-      <aside className="flex max-h-40 min-h-0 flex-col rounded-2xl border bg-card/70 p-3 lg:max-h-none lg:h-full">
+      {/* Layar kecil: riwayat jadi baris chip horizontal supaya chat tetap penuh. */}
+      <aside className="flex min-h-0 shrink-0 flex-col rounded-2xl border bg-card/70 p-2.5 lg:h-full lg:p-3">
         <Button
           variant="outline"
-          className="mb-3 w-full justify-start gap-2 rounded-xl border-dashed font-medium"
+          className="mb-2 h-8 w-full justify-start gap-2 rounded-xl border-dashed text-xs font-medium lg:mb-3 lg:h-auto lg:text-sm"
           onClick={() => void handleNewSession()}
         >
           <Plus className="size-4 text-amber-500" />
@@ -1417,12 +1417,12 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search chats…"
           aria-label="Search chats"
-          className="mb-2 h-8 rounded-lg text-xs"
+          className="mb-2 hidden h-8 rounded-lg text-xs lg:block"
         />
-        <div className="mb-1.5 px-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+        <div className="mb-1.5 hidden px-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground lg:block">
           Recent
         </div>
-        <div className="flex-1 overflow-y-auto pr-1">
+        <div className="flex min-h-0 flex-1 overflow-x-auto overflow-y-hidden pr-1 lg:overflow-y-auto lg:overflow-x-hidden">
           {!items ? (
             <Skeleton className="h-24 w-full rounded-xl" />
           ) : visibleItems.length === 0 ? (
@@ -1430,7 +1430,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
               {items.length === 0 ? "No chats yet. Start below." : "No chats match your search."}
             </p>
           ) : (
-            <ul className="flex flex-col gap-0.5">
+            <ul className="flex gap-1.5 lg:flex-col lg:gap-0.5">
               {visibleItems.map((it) => {
                 const targetId = it.resultId ?? it.id;
                 const active = activeId === targetId;
@@ -1441,7 +1441,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
                       type="button"
                       onClick={() => void openSession(targetId)}
                       className={cn(
-                        "flex-1 truncate rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
+                        "max-w-48 flex-1 truncate rounded-lg px-2.5 py-2 text-left text-xs whitespace-nowrap transition-colors lg:max-w-none",
                         active ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
                       )}
                     >
@@ -1476,7 +1476,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
       </aside>
 
       {/* Claude-style centered editorial chat canvas */}
-      <div className="flex min-h-[420px] min-w-0 flex-col overflow-hidden rounded-2xl border bg-card shadow-xs lg:min-h-0">
+      <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border bg-card shadow-xs">
         <div className="flex items-center justify-between gap-2 border-b border-border/60 px-4 py-2 sm:px-6">
           <span className="truncate text-xs text-muted-foreground">
             {kind === "chat" ? "AI Chat" : "Research"} · {messages.length} message{messages.length === 1 ? "" : "s"}
@@ -1494,23 +1494,24 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
         <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
           <div className="mx-auto flex max-w-3xl flex-col gap-5">
             {messages.length === 0 && !sending ? (
-              <div className="flex min-h-[200px] flex-col items-center justify-center py-6 text-center">
-                <div className="mb-4 grid size-12 place-content-center rounded-2xl bg-amber-500/12 text-amber-600 dark:text-amber-400">
-                  <Sparkles className="size-6" />
+              <div className="mx-auto flex max-w-md flex-col items-center justify-center py-2 text-center sm:max-w-none sm:min-h-[200px] sm:py-6">
+                <div className="mb-2 grid size-9 place-content-center rounded-2xl bg-amber-500/12 text-amber-600 sm:mb-4 sm:size-12 dark:text-amber-400">
+                  <Sparkles className="size-4 sm:size-6" />
                 </div>
-                <h3 className="text-xl font-semibold tracking-tight">
+                <h3 className="text-base font-semibold tracking-tight sm:text-xl">
                   {kind === "chat" ? "How can I help you today?" : "What are you researching today?"}
                 </h3>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {kind === "chat" ? "AI Chat Assistant • Powered by PPE" : "Research Assistant • Journal, Paper & Citations"}
                 </p>
-                <div className="mt-6 flex flex-wrap justify-center gap-2">
+                <div className="mt-3 grid w-full grid-cols-2 gap-1.5 sm:mt-6 sm:flex sm:flex-wrap sm:justify-center sm:gap-2">
                   {CHAT_STARTERS[kind].map((starter) => (
                     <button
                       key={starter}
                       type="button"
                       onClick={() => void sendMessage(starter)}
-                      className="rounded-full border bg-background px-3.5 py-1.5 text-xs text-muted-foreground transition hover:border-amber-500/50 hover:text-foreground"
+                      title={starter}
+                      className="min-w-0 truncate rounded-full border bg-background px-3 py-1.5 text-[11px] text-muted-foreground transition hover:border-amber-500/50 hover:text-foreground sm:px-3.5 sm:text-xs"
                     >
                       {starter}
                     </button>
@@ -1861,8 +1862,11 @@ export function ToolsPage({
   // Role "user" tidak merender tool admin, dan tidak boleh terjebak di panel yang sudah terbuka.
   const currentTool = TOOLS.find((t) => t.id === activeTool && (isAdmin || !t.adminOnly)) ?? null;
 
+  // Chat access full height so only the message list scrolls, not the page.
+  const fullHeight = activeTool === "chat" || activeTool === "research";
+
   return (
-    <div className="flex min-h-full flex-col">
+    <div className={cn("flex flex-col", fullHeight ? "h-full min-h-0" : "min-h-full")}>
       <PageHeader
         title="AI Tools"
         subtitle={isAdmin ? "Semua tool PPE langsung dari dashboard, plus Coding Portal keys." : "Tool PPE yang tersedia untuk akun kamu."}
