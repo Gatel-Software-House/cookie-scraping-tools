@@ -283,6 +283,38 @@ Accessible to both **admin** and **user** roles:
   and returns the public `cdn-ppe.premiumportal.id` URL (`png`, `jpg`, `webp`, `gif` up to
   10 MB; `mp4`, `webm`, `mov`, `mp3`, `m4a`, `wav`, `ogg` up to 100 MB, enforced by the
   PPE backend).
+
+### CDN prefixes in use
+
+| Prefix | Used for |
+| --- | --- |
+| `https://cdn-ppe.premiumportal.id/be` | PPE generated documents/reports (`NEXT_PUBLIC_CDN_URL`, `PPE_CDN`) |
+| `https://cdn-ppe.premiumportal.id/be/reports/...` | Similarity-checker report PDFs on PPE |
+| `https://cdn-ppe.premiumportal.id/presentation/user-uploads/<userId>/<uuid>.<ext>` | PPE presentation/asset uploads (R2 public bucket, **no** `/be`) |
+| `https://cdn.premiumportal.id/be` | Main portal generated documents/reports (`PP_CDN`) |
+| `https://cdn.premiumportal.id/be/reports/...` | Turnitins.ai report PDFs |
+| `https://cdn.premiumportal.id/be/uploads/types/...` | App/catalog logos |
+| `https://<account-id>.r2.cloudflarestorage.com/ppestorage/...` | Temporary presigned S3/R2 download URL returned by the storage API (not a permanent link) |
+
+### Real server-side delete
+
+The portal has two different delete Server Actions, and only one of them removes
+the R2 object:
+
+- `deleteStorageFileAction(id)` removes the storage record **and** the R2 object.
+- `deleteUploadAction(id)` only removes the presentation/upload row; the R2
+  object stays publicly reachable.
+
+Therefore deleting from the uploads view now maps the upload to its storage
+record (same public URL / object name), calls `deleteStorageFileAction` first,
+and only then removes the upload row with `deleteUploadAction`. If the matching
+storage record cannot be found, the API fails instead of reporting a fake
+success and leaving the CDN object behind.
+
+Cloudflare's edge cache may keep serving a previously fetched file until its TTL
+expires even though the R2 object is already gone. Append a cache-busting query
+(e.g. `?v=<timestamp>`) to confirm the origin is deleted; the portal exposes no
+cache-purge endpoint.
 `getUserAccounts` is still available server-side
 (`POST /api/accounts/:id/apps/:appId/list-accounts/fetch`) for apps that only
 expose a shared list, but the dashboard uses the per-item endpoint for

@@ -1601,8 +1601,8 @@ app.delete<{ Params: { id: string; fileId: string }; Querystring: { source?: str
       reply.code(502);
       return { error: res.error };
     }
-    logDel(true, `${source}:${fileId}`);
-    return { ok: true };
+    logDel(true, `${source}:${fileId}${res.warning ? ` (${res.warning})` : ""}`);
+    return res;
   },
 );
 

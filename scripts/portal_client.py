@@ -1276,6 +1276,81 @@ def run_cdn_upload(req: dict):
         print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
 
 
+def _ppe_storage_files_all(session: "requests.Session", max_pages: int = 40) -> tuple[list[dict], str | None]:
+    """Ambil semua record storage lintas halaman (dipakai untuk memetakan upload -> object R2)."""
+    files: list[dict] = []
+    for page in range(1, max_pages + 1):
+        st = _ppe_storage_list(session, page=page, limit=50)
+        if not st.get("ok"):
+            return files, st.get("error") or "failed to load storage list"
+        batch = st.get("files") or []
+        files.extend(batch)
+        if len(batch) < 50:
+            break
+    return files, None
+
+
+def _delete_storage_file(session: "requests.Session", file_id: str) -> str | None:
+    """Hapus record storage + object R2 lewat deleteStorageFileAction (bukan cuma baris DB)."""
+    path = "/dashboard/setting"
+    acts, page_res = find_actions_on(session, PPE_BASE, path, ["deleteStorageFileAction"])
+    if _is_auth_redirect(page_res):
+        return "status 401: session expired"
+    if _is_non_subs(page_res):
+        return "This account has no active PPE subscription"
+    h = acts.get("deleteStorageFileAction")
+    if not h:
+        return "deleteStorageFileAction not found (site markup changed?)"
+    r = call_action_on(session, PPE_BASE, path, h, [file_id])
+    parsed = extract_data_line(r.text)
+    if not parsed or not parsed.get("success"):
+        return _ppe_error(r, parsed, "failed to delete CDN file")
+    return None
+
+
+def _delete_upload_row(session: "requests.Session", upload_id: str) -> str | None:
+    """Hapus baris presentasi/upload saja (deleteUploadAction TIDAK menghapus object R2)."""
+    path = "/dashboard/presentation"
+    acts, page_res = find_actions_on(session, PPE_BASE, path, ["deleteUploadAction"])
+    if _is_auth_redirect(page_res):
+        return "status 401: session expired"
+    if _is_non_subs(page_res):
+        return "This account has no active PPE subscription"
+    h = acts.get("deleteUploadAction")
+    if not h:
+        return "deleteUploadAction not found (site markup changed?)"
+    r = call_action_on(session, PPE_BASE, path, h, [upload_id])
+    parsed = extract_data_line(r.text)
+    if not parsed or not parsed.get("success"):
+        return _ppe_error(r, parsed, "failed to delete CDN upload")
+    return None
+
+
+def _storage_matches_upload(f: dict, upload_id: str, upload_url: str | None = None) -> bool:
+    """True kalau record storage menunjuk object R2 yang sama dengan sebuah upload."""
+    if upload_url:
+        return str(f.get("url") or "") == upload_url
+    # Tanpa URL pembanding, nama object R2 biasanya memakai id upload: .../<uploadId>.<ext>
+    return f"/{upload_id}." in str(f.get("url") or "")
+
+
+def _storage_id_for_upload(session: "requests.Session", upload_id: str) -> tuple[str | None, str | None]:
+    """Cari id record storage yang mewakili object R2 milik sebuah upload."""
+    upload_url: str | None = None
+    up = _ppe_uploads_list(session, limit=200)
+    if up.get("ok"):
+        match = next((u for u in up.get("uploads", []) if u.get("id") == upload_id), None)
+        if isinstance(match, dict):
+            upload_url = match.get("url") or None
+    files, err = _ppe_storage_files_all(session)
+    if err:
+        return None, err
+    for f in files:
+        if isinstance(f, dict) and f.get("id") and _storage_matches_upload(f, upload_id, upload_url):
+            return str(f["id"]), None
+    return None, None
+
+
 def run_cdn_delete(req: dict):
     access_token = req.get("accessToken")
     file_id = req.get("id")
@@ -1285,30 +1360,45 @@ def run_cdn_delete(req: dict):
         return
     session = _ppe_session(access_token)
     try:
-        if source == "upload":
-            path = "/dashboard/presentation"
-            acts, page_res = find_actions_on(session, PPE_BASE, path, ["deleteUploadAction"])
-            action_name = "deleteUploadAction"
-        else:
-            path = "/dashboard/setting"
-            acts, page_res = find_actions_on(session, PPE_BASE, path, ["deleteStorageFileAction"])
-            action_name = "deleteStorageFileAction"
-        if _is_auth_redirect(page_res):
-            print(json.dumps({"ok": False, "error": "status 401: session expired"}))
+        if source != "upload":
+            err = _delete_storage_file(session, file_id)
+            if err:
+                print(json.dumps({"ok": False, "error": err}))
+                return
+            print(json.dumps({"ok": True, "storageDeleted": True}))
             return
-        if _is_non_subs(page_res):
-            print(json.dumps({"ok": False, "error": "This account has no active PPE subscription"}))
+
+        # Upload di halaman presentasi punya record terpisah di storage. Hapus
+        # object R2 lewat deleteStorageFileAction dulu, baru bersihkan baris upload.
+        storage_id, err = _storage_id_for_upload(session, file_id)
+        if err:
+            print(json.dumps({"ok": False, "error": err}))
             return
-        h = acts.get(action_name)
-        if not h:
-            print(json.dumps({"ok": False, "error": f"{action_name} not found (site markup changed?)"}))
+        if not storage_id:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error": "CDN object for this upload was not found in storage; refusing to remove the row only",
+                    }
+                )
+            )
             return
-        r = call_action_on(session, PPE_BASE, path, h, [file_id])
-        parsed = extract_data_line(r.text)
-        if not parsed or not parsed.get("success"):
-            print(json.dumps({"ok": False, "error": _ppe_error(r, parsed, "failed to delete CDN file")}))
+        err = _delete_storage_file(session, storage_id)
+        if err:
+            print(json.dumps({"ok": False, "error": err}))
             return
-        print(json.dumps({"ok": True}))
+        upload_err = _delete_upload_row(session, file_id)
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "storageDeleted": True,
+                    "uploadDeleted": upload_err is None,
+                    **({"warning": upload_err} if upload_err else {}),
+                }
+            )
+        )
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
 

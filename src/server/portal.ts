@@ -437,7 +437,14 @@ export function uploadCdnAssetLive(
   );
 }
 
+export interface CdnDeleteResult {
+  ok: true;
+  storageDeleted: boolean;
+  uploadDeleted?: boolean;
+  warning?: string;
+}
+
 export function deleteCdnFileLive(accessToken: string, id: string, source: "storage" | "upload") {
-  return runPython<{ ok: true }>("portal_client.py", { mode: "cdn-delete", accessToken, id, source });
+  return runPython<CdnDeleteResult>("portal_client.py", { mode: "cdn-delete", accessToken, id, source });
 }
 export type { ListAppsResult, GetCookiesResult, GetCredsResult };

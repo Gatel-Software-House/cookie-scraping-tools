@@ -267,6 +267,13 @@ export interface CdnListDto {
   uploads: CdnUploadItemDto[];
 }
 
+export interface CdnDeleteDto {
+  ok: true;
+  storageDeleted: boolean;
+  uploadDeleted?: boolean;
+  warning?: string;
+}
+
 export interface RunDto {
   id: number;
   account_id: string;
@@ -511,7 +518,7 @@ export const api = {
     return res.json();
   },
   cdnDelete: (accountId: string, fileId: string, source: "storage" | "upload") =>
-    req<{ ok: true }>(`/api/accounts/${accountId}/cdn/files/${encodeURIComponent(fileId)}?source=${source}`, {
+    req<CdnDeleteDto>(`/api/accounts/${accountId}/cdn/files/${encodeURIComponent(fileId)}?source=${source}`, {
       method: "DELETE",
     }),
   refreshAccount: (accountId: string) =>

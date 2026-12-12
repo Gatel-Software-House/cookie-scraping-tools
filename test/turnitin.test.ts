@@ -238,6 +238,10 @@ assert pc._resolve_cdn_url("https://example.com/x.pdf", pc.PPE_CDN) == "https://
 assert pc._doc_content_type("paper.docx").endswith("document")
 assert pc._doc_content_type("slides.pptx").endswith("presentation")
 assert pc._normalize_similarity_item({"_id": "1", "documentName": "tes.pdf", "status": "reviewed", "plagiarismPercentage": 12, "finalDocument": "r/1.pdf"}, pc.PP_CDN)["downloadUrl"] == "https://cdn.premiumportal.id/be/r/1.pdf"
+assert pc._storage_matches_upload({"id": "s1", "url": "https://cdn-ppe.premiumportal.id/presentation/user-uploads/u1/abc.png"}, "abc")
+assert pc._storage_matches_upload({"id": "s2", "url": "https://cdn-ppe.premiumportal.id/presentation/user-uploads/u1/other.png"}, "abc", "https://cdn-ppe.premiumportal.id/presentation/user-uploads/u1/other.png")
+assert not pc._storage_matches_upload({"id": "s3", "url": "https://cdn-ppe.premiumportal.id/presentation/user-uploads/u1/abcd.png"}, "abc")
+assert not pc._storage_matches_upload({"id": "s4", "url": "https://cdn-ppe.premiumportal.id/presentation/user-uploads/u1/abc.png"}, "abc", "https://cdn-ppe.premiumportal.id/presentation/user-uploads/u1/other.png")
 assert pc.extract_data_line('0:{"a":"b"}\\n1:{"success":true,"data":{"point":3}}')["data"]["point"] == 3
 flight = '2:T18,https://example.com/file1:{"success":true,"data":{"url":"$2"}}'
 assert pc.extract_data_line(flight)["data"]["url"] == "https://example.com/file"
