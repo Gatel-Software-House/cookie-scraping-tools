@@ -77,6 +77,8 @@ import {
   fetchItemCredsLive,
   fetchListAccountsLive,
   fetchManualAccountsLive,
+  fetchDownloaderStatusLive,
+  submitDownloaderRequestLive,
   fetchSimilarityAllLive,
   fetchSimilarityProgressLive,
   fetchSimilarityStatusLive,
@@ -1193,6 +1195,102 @@ app.post<{ Params: { id: string; appId: string } }>("/api/accounts/:id/apps/:app
   logGet(true, `${accounts.length} account(s) for ${appLabel}`);
   return { ok: true, accounts };
 });
+
+/**
+ * App "link" yang halaman tujuannya /downloader/{service} (Creative-Fabrica,
+ * Pngtree, Slidesdocs, Envato-Elements, IconScout, Magnific, Vecteezy). Bukan
+ * cookie/kredensial: pengguna mengirim tautan aset, provider memprosesnya,
+ * hasilnya berupa tautan unduhan di riwayat. Service name = potongan path
+ * terakhir dari URL app.
+ */
+function downloaderService(url: string | null): string | null {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    if (!/(^|\.)premiumportal\.id$/i.test(u.hostname)) return null;
+    const parts = u.pathname.split("/").filter(Boolean);
+    if (parts[0] === "downloader" && parts.length > 1) {
+      return decodeURIComponent(parts.slice(1).join("/"));
+    }
+  } catch {
+    // URL tidak valid -> bukan halaman downloader
+  }
+  return null;
+}
+
+/** Status layanan downloader + kuota harian + riwayat unduhan (read-only, aman dipanggil kapan saja). */
+app.get<{ Params: { id: string; appId: string }; Querystring: { page?: string; limit?: string } }>(
+  "/api/accounts/:id/apps/:appId/downloader",
+  USER,
+  async (req, reply) => {
+    const { id: accountId, appId } = req.params;
+    const portalApp = getPortalApp(accountId, appId);
+    const service = downloaderService(portalApp?.url ?? null);
+    if (!portalApp || !service) {
+      reply.code(404);
+      return { error: "App not found or this app is not a downloader service." };
+    }
+    const page = Math.max(1, readInt(req.query.page, 1) ?? 1);
+    const limit = Math.min(50, Math.max(1, readInt(req.query.limit, 10) ?? 10));
+    const accessToken = await portalAccessToken(accountId);
+    if (!accessToken) {
+      reply.code(409);
+      return { error: "No valid login session for this account yet. Wait for the worker to sign in." };
+    }
+    const res = await retryOnAuthError(accountId, accessToken, (t) => fetchDownloaderStatusLive(t, service, page, limit));
+    if (!res.ok) {
+      reply.code(upstreamErrorStatus(res.error));
+      return { error: res.error };
+    }
+    return res;
+  },
+);
+
+/** Kirim 1 permintaan unduh ke layanan downloader portal. Selalu manual, atas aksi pengguna. */
+app.post<{ Params: { id: string; appId: string }; Body: { requestUrl?: string; format?: string } }>(
+  "/api/accounts/:id/apps/:appId/downloader/submit",
+  USER,
+  async (req, reply) => {
+    const { id: accountId, appId } = req.params;
+    const t0 = Date.now();
+    const portalApp = getPortalApp(accountId, appId);
+    const appLabel = portalApp?.name ?? appId;
+    const service = downloaderService(portalApp?.url ?? null);
+    const logGet = (ok: boolean, message?: string) =>
+      logAccess(req, "downloader-request", { ok, accountId, message: `${appLabel}: ${message ?? "download request"}` });
+    if (!portalApp || !service) {
+      logGet(false, "App not found or not a downloader service");
+      reply.code(404);
+      return { error: "App not found or this app is not a downloader service." };
+    }
+    const requestUrl = typeof req.body?.requestUrl === "string" ? req.body.requestUrl.trim() : "";
+    if (!requestUrl || requestUrl.length > 2000 || !/^https?:\/\//i.test(requestUrl)) {
+      logGet(false, "Invalid asset URL");
+      reply.code(400);
+      return { error: "Paste a valid http(s) asset URL." };
+    }
+    const format = typeof req.body?.format === "string" ? req.body.format.slice(0, 40) : undefined;
+    const accessToken = await portalAccessToken(accountId);
+    if (!accessToken) {
+      logRun(accountId, "item-fetch", false, `${appLabel}: no valid login session yet`, Date.now() - t0);
+      logGet(false, "No valid login session yet");
+      reply.code(409);
+      return { error: "No valid login session for this account yet. Wait for the worker to sign in." };
+    }
+    const res = await retryOnAuthError(accountId, accessToken, (t) =>
+      submitDownloaderRequestLive(t, service, requestUrl, format),
+    );
+    if (!res.ok) {
+      logRun(accountId, "item-fetch", false, `${appLabel}: download request failed: ${res.error}`, Date.now() - t0);
+      logGet(false, res.error);
+      reply.code(upstreamErrorStatus(res.error));
+      return { error: res.error };
+    }
+    logRun(accountId, "item-fetch", true, `${appLabel}: download request submitted`, Date.now() - t0);
+    logGet(true, requestUrl);
+    return { ok: true, message: res.message };
+  },
+);
 
 // ---------- Turnitin / Similarity Checker (ppe.premiumportal.id) ----------
 

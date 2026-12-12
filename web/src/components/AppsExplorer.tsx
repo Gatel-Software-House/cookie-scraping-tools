@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import { Check, ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Eye, EyeOff, FileText, RefreshCw, Square, Upload } from "lucide-react";
-import { api, copyCookiesJson, type AppDto, type BackupJobDto, type CatalogSource, type CredsDto, type FetchJobKind, type ItemDto, type ListAccountDto, type TurnitinItemDto, type TurnitinStatusDto } from "@/lib/api";
+import { api, copyCookiesJson, type AppDto, type BackupJobDto, type CatalogSource, type CredsDto, type DownloaderStatusDto, type FetchJobKind, type ItemDto, type ListAccountDto, type TurnitinItemDto, type TurnitinStatusDto } from "@/lib/api";
 import { EmptyState, ResultCount, SearchField, SegmentedFilter, type FilterOption } from "@/components/filters";
 import { Pagination } from "@/components/Pagination";
 import { cn, plural } from "@/lib/utils";
@@ -27,6 +27,7 @@ function timeAgo(ts: number | null) {
 
 const TARGET_LABEL: Record<string, string> = {
   cookies: "Cookie (Get available)",
+  local: "Cookie (Get available)",
   autofill: "Account credentials (Get available)",
   list: "Account list (Get available)",
   link: "Direct link",
@@ -39,6 +40,21 @@ const isManualAccountApp = (app: AppDto | null) =>
 /** Turnitin / Similarity Checker dijalankan via portal PPE (ppe.premiumportal.id), bukan kredensial/cookie. */
 const isTurnitinApp = (app: AppDto | null) =>
   !!app && (/turnitin/i.test(app.name) || /\/turnitins?ai\b|\/turnitin\b/i.test(app.url ?? ""));
+
+/**
+ * App yang cookie-nya diambil per item. Selain "cookies", portal juga memakai
+ * targetType "local" untuk app seperti Exclusive Disney+ Hotstar -- item-nya
+ * tetap menjawab /extensions/get-cookies/{itemId} dengan cookie siap pakai.
+ */
+const isCookieApp = (app: AppDto | null) => !!app && (app.targetType === "cookies" || app.targetType === "local");
+
+/**
+ * App "link" yang halaman tujuannya /downloader/{service} (Creative-Fabrica,
+ * Pngtree, Slidesdocs, Envato-Elements, ...). Bukan cookie/kredensial: pengguna
+ * mengirim tautan aset, provider memprosesnya, hasilnya tautan unduhan.
+ */
+const isDownloaderApp = (app: AppDto | null) =>
+  !!app && app.targetType === "link" && !!app.url && /\/downloader\//i.test(app.url);
 
 /**
  * App "link" yang punya item katalog ternyata juga menyimpan kredensial per
@@ -410,16 +426,237 @@ function TurnitinPanel({ accountId }: { accountId: string }) {
   );
 }
 
-type AppKind = "all" | "cookies" | "creds" | "link" | "turnitin" | "backup";
+/** Kirim tautan aset ke portal /downloader/{service}; hasil muncul di riwayat sebagai tautan unduhan. */
+function DownloaderPanel({ accountId, app }: { accountId: string; app: AppDto }) {
+  const [page, setPage] = useState(1);
+  const [status, setStatus] = useState<DownloaderStatusDto | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [assetUrl, setAssetUrl] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const load = useCallback(
+    async (targetPage: number, silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const res = await api.downloaderStatus(accountId, app.appId, targetPage, 10);
+        setStatus(res);
+        setError(null);
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [accountId, app.appId],
+  );
+
+  useEffect(() => {
+    setPage(1);
+    setStatus(null);
+    setAssetUrl("");
+    void load(1);
+  }, [load]);
+
+  const pending = !!status?.history.some((h) => (h.status ?? "").toLowerCase() === "processing");
+  useEffect(() => {
+    if (!pending) return;
+    const timer = window.setInterval(() => void load(page, true), 12_000);
+    return () => window.clearInterval(timer);
+  }, [pending, page, load]);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const url = assetUrl.trim();
+    if (!url || submitting) return;
+    const prefix = status?.service.url ?? "";
+    if (prefix && !url.includes(prefix)) {
+      toast.error("Link not from this service", `The asset link must contain ${prefix}`);
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await api.downloaderSubmit(accountId, app.appId, url);
+      toast.success("Download request submitted", res.message);
+      setAssetUrl("");
+      setPage(1);
+      await load(1);
+    } catch (err) {
+      toast.error("Could not submit download request", (err as Error).message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const quota = status?.quota;
+  const exhausted = !!quota && quota.limit != null && quota.limit > 0 && quota.used >= quota.limit;
+  const unavailable = !!quota && !quota.available;
+  const totalPages = status?.pagination.totalPages ?? 1;
+  const history = status?.history ?? [];
+
+  const renderStatus = (row: DownloaderStatusDto["history"][number]) => {
+    const s = (row.status ?? "").toLowerCase();
+    if (s === "processing") return <Badge variant="secondary">Processing</Badge>;
+    if (s === "url not valid") return <Badge variant="destructive">URL not valid</Badge>;
+    if (s.startsWith("done")) {
+      return row.downloadUrl ? (
+        <Button size="sm" variant="outline" onClick={() => window.open(row.downloadUrl!, "_blank")}>
+          <Download className="size-3.5" />
+          Download
+        </Button>
+      ) : (
+        <Badge variant="success">Done</Badge>
+      );
+    }
+    return <Badge variant="destructive">{row.status || "Error"}</Badge>;
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-secondary/40 px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="font-medium">Daily downloads:</span>
+          {quota ? (
+            <>
+              <Badge variant={exhausted || unavailable ? "destructive" : "success"}>
+                {quota.used}/{quota.limit ?? "?"}
+              </Badge>
+              <Badge variant="outline" className="capitalize">
+                {status?.service.status ?? "unknown"}
+              </Badge>
+            </>
+          ) : (
+            <Skeleton className="h-5 w-16" />
+          )}
+        </div>
+        <div className="flex items-center gap-1.5">
+          {status?.service.url && (
+            <Button size="sm" variant="ghost" onClick={() => window.open(status.service.url!, "_blank")}>
+              <ExternalLink className="size-3.5" />
+              Open {app.name}
+            </Button>
+          )}
+          <Button size="sm" variant="outline" disabled={loading} onClick={() => void load(page)}>
+            <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
+        </div>
+      </div>
+
+      {error && (
+        <p className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</p>
+      )}
+
+      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-2 rounded-xl border border-border p-3.5">
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <Input
+            value={assetUrl}
+            onChange={(e) => setAssetUrl(e.target.value)}
+            placeholder={status?.service.url ? `Paste an asset link from ${status.service.url}` : "Paste an asset link"}
+            className="flex-1"
+            disabled={submitting || unavailable}
+          />
+          <Button type="submit" disabled={submitting || !assetUrl.trim() || unavailable}>
+            {submitting ? "Submitting…" : "Request download"}
+          </Button>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {unavailable
+            ? "This service is outside its available hours (06.00–24.00 WIB) right now."
+            : `The provider processes each request; the finished file appears in the history below${
+                status?.service.url ? ` (link must come from ${status.service.url})` : ""
+              }.`}
+        </p>
+      </form>
+
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center justify-between text-xs text-muted-foreground">
+          <span>Download history</span>
+          <span>
+            {status ? `${status.pagination.total} request(s)` : ""}
+          </span>
+        </div>
+        {loading && !status ? (
+          <div className="flex flex-col gap-2">
+            <Skeleton className="h-12 w-full" />
+            <Skeleton className="h-12 w-full" />
+          </div>
+        ) : history.length === 0 ? (
+          <EmptyState title="No download requests yet" hint="Paste an asset link above and submit it; results appear here." />
+        ) : (
+          <ul className="flex flex-col divide-y divide-border/60">
+            {history.map((row, i) => (
+              <li key={row.id ?? `${row.requestUrl}-${i}`} className="flex flex-col gap-1.5 py-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="truncate text-xs text-muted-foreground">
+                      {row.createdAt ? new Date(row.createdAt).toLocaleString() : "just now"}
+                    </div>
+                    <div className="truncate text-sm" title={row.requestUrl ?? undefined}>
+                      {row.requestUrl ?? "(no link)"}
+                    </div>
+                  </div>
+                  <div className="shrink-0">{renderStatus(row)}</div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        {totalPages > 1 && (
+          <div className="flex items-center justify-between pt-1 text-xs text-muted-foreground">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={page <= 1 || loading}
+              onClick={() => {
+                const next = page - 1;
+                setPage(next);
+                void load(next);
+              }}
+            >
+              <ChevronLeft className="size-3.5" /> Previous
+            </Button>
+            <span>
+              Page {page} of {totalPages}
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={page >= totalPages || loading}
+              onClick={() => {
+                const next = page + 1;
+                setPage(next);
+                void load(next);
+              }}
+            >
+              Next <ChevronRight className="size-3.5" />
+            </Button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+type AppKind = "all" | "cookies" | "creds" | "downloader" | "link" | "turnitin" | "backup";
 type ItemState = "all" | "fetched" | "never" | "error";
 type AppSort = "name" | "items";
 
 const kindOf = (app: AppDto): Exclude<AppKind, "all" | "backup"> =>
-  isTurnitinApp(app) ? "turnitin" : app.targetType === "cookies" ? "cookies" : showsCreds(app) ? "creds" : "link";
+  isTurnitinApp(app)
+    ? "turnitin"
+    : isDownloaderApp(app)
+      ? "downloader"
+      : isCookieApp(app)
+        ? "cookies"
+        : showsCreds(app)
+          ? "creds"
+          : "link";
 
 const KIND_LABEL: Record<Exclude<AppKind, "all" | "backup">, string> = {
   cookies: "Cookies",
   creds: "Login details",
+  downloader: "Downloader",
   link: "Links only",
   turnitin: "Similarity check",
 };
@@ -600,7 +837,7 @@ export function AppsExplorer({
   const sourceApps = activeSource === "backup" ? backupApps : apps;
 
   const cookieApps = useMemo(
-    () => (sourceApps ?? []).filter((a) => a.targetType === "cookies" && a.itemCount > 0),
+    () => (sourceApps ?? []).filter((a) => isCookieApp(a) && a.itemCount > 0),
     [sourceApps],
   );
 
@@ -871,11 +1108,11 @@ export function AppsExplorer({
                 )}
               </CardTitle>
               <CardDescription>
-                {[selectedApp.category, KIND_LABEL[kindOf(selectedApp)], !turnitin && plural(selectedApp.itemCount, "item")].filter(Boolean).join(", ")}
+                {[selectedApp.category, KIND_LABEL[kindOf(selectedApp)], !turnitin && !isDownloaderApp(selectedApp) && plural(selectedApp.itemCount, "item")].filter(Boolean).join(", ")}
               </CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {selectedApp.targetType === "cookies" && (
+              {isCookieApp(selectedApp) && (
                 <>
                   {items?.some((it) => it.lastCookieCount != null) && (
                     <Button
@@ -931,11 +1168,13 @@ export function AppsExplorer({
           <CardDescription>
             {turnitin
               ? "Check a document for similarity. Each check uses this account's monthly points."
-              : isAccountListApp(selectedApp)
-                ? "Get accounts fetches every login currently available for this app in one go."
-                : credsMode
-                  ? "Get fetches the username and password for one slot. Each slot is fetched separately."
-                  : "Get fetches fresh cookies for one item. Some apps have a daily limit set by the provider."}
+              : isDownloaderApp(selectedApp)
+                ? "Paste an asset link and the portal downloads it for you. Each request uses this account's daily quota."
+                : isAccountListApp(selectedApp)
+                  ? "Get accounts fetches every login currently available for this app in one go."
+                  : credsMode
+                    ? "Get fetches the username and password for one slot. Each slot is fetched separately."
+                    : "Get fetches fresh cookies for one item. Some apps have a daily limit set by the provider."}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
@@ -943,6 +1182,9 @@ export function AppsExplorer({
             <TurnitinPanel accountId={accountId} />
           ) : (
             <>
+              {isDownloaderApp(selectedApp) && <DownloaderPanel accountId={accountId} app={selectedApp} />}
+              {(!isDownloaderApp(selectedApp) || (items?.length ?? 0) > 0) && (
+                <>
               {thisAppJobRunning && fetchJob && (
                 <div className="flex flex-col gap-2 rounded-lg border border-border/70 bg-muted/40 p-3 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -962,7 +1204,7 @@ export function AppsExplorer({
                   dangerouslySetInnerHTML={{ __html: selectedApp.note ?? "" }}
                 />
               )}
-              {selectedApp.targetType !== "cookies" && !credsMode && (
+              {!isCookieApp(selectedApp) && !credsMode && (
                 <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground">
                   This app only offers direct links, so there are no cookies to export. Use the link button on each item.
                 </p>
@@ -1055,7 +1297,7 @@ export function AppsExplorer({
                                 <ExternalLink className="size-3.5" />
                               </Button>
                             )}
-                            {selectedApp.targetType === "cookies" && (
+                            {isCookieApp(selectedApp) && (
                               <>
                                 {item.lastCookieCount != null && (
                                   <>
@@ -1120,6 +1362,8 @@ export function AppsExplorer({
                 </ul>
               )}
               <Pagination page={itemPageNow} total={filteredItems.length} onChange={setItemPage} size={ITEMS_PAGE} noun="items" />
+                </>
+              )}
             </>
           )}
         </CardContent>
@@ -1209,6 +1453,7 @@ export function AppsExplorer({
             { value: "all", label: "All", count: countKind("all") },
             { value: "cookies", label: KIND_LABEL.cookies, count: countKind("cookies") },
             { value: "creds", label: KIND_LABEL.creds, count: countKind("creds") },
+            { value: "downloader", label: KIND_LABEL.downloader, count: countKind("downloader") },
             { value: "turnitin", label: KIND_LABEL.turnitin, count: countKind("turnitin") },
             { value: "link", label: KIND_LABEL.link, count: countKind("link") },
             { value: "backup", label: "Backup", count: countKind("backup") },
@@ -1275,7 +1520,7 @@ export function AppsExplorer({
                         </div>
                         <div className="truncate text-xs text-muted-foreground">
                           <span className={cn(k === "link" ? "" : "text-foreground/80")}>{KIND_LABEL[k]}</span>
-                          {k !== "turnitin" && `, ${plural(app.itemCount, "item")}`}
+                          {k === "downloader" ? ", paste link" : k !== "turnitin" && `, ${plural(app.itemCount, "item")}`}
                         </div>
                       </div>
                       <ChevronRight className="size-4 shrink-0 text-muted-foreground" />

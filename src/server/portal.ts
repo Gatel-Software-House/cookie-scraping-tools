@@ -98,6 +98,63 @@ export function fetchManualAccountsLive(accessToken: string, serviceName: string
 
 export type { ListAccountResult };
 
+// ---------- downloader apps (premiumportal.id/downloader/{service}) ----------
+
+export interface DownloaderService {
+  id: string;
+  name: string;
+  url: string | null;
+  image: string | null;
+  status: string | null;
+  dailyLimit: number | null;
+}
+
+export interface DownloaderHistoryItem {
+  id: string | null;
+  requestUrl: string | null;
+  status: string | null;
+  method: string | null;
+  downloadUrl: string | null;
+  createdAt: string | null;
+}
+
+export interface DownloaderStatus {
+  service: DownloaderService;
+  quota: { used: number; limit: number | null; available: boolean };
+  history: DownloaderHistoryItem[];
+  pagination: { page: number; limit: number; total: number; totalPages: number };
+  historyError: string | null;
+}
+
+/**
+ * App bertipe "link" yang URL-nya /downloader/{service} (Creative-Fabrica,
+ * Pngtree, Slidesdocs, Envato, IconScout, ...). Bukan cookie/kredensial:
+ * pengguna mengirim tautan aset, server portal memprosesnya, hasilnya muncul
+ * di riwayat sebagai tautan unduhan. Server Action yang dipakai halaman itu
+ * ditemukan dengan membongkar chunk /downloader/{service}:
+ * getDownloaderServiceAction, checkDownloaderLimitAction,
+ * getDownloaderHistoryAction, submitDownloaderAction.
+ */
+export function fetchDownloaderStatusLive(accessToken: string, service: string, page = 1, limit = 10) {
+  return runPython<{ ok: true } & DownloaderStatus>("portal_client.py", {
+    mode: "downloader-status",
+    accessToken,
+    type: service,
+    page,
+    limit,
+  });
+}
+
+export function submitDownloaderRequestLive(accessToken: string, service: string, requestUrl: string, format?: string) {
+  return runPython<{ ok: true; message: string }>("portal_client.py", {
+    mode: "downloader-submit",
+    accessToken,
+    type: service,
+    requestUrl,
+    ...(format ? { format } : {}),
+  });
+}
+
 export interface LoginResult {
   ok: boolean;
   cookies: EditorCookie[];

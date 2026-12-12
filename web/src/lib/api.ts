@@ -162,8 +162,34 @@ export interface ListAccountDto extends CredsDto {
   isActive: boolean;
 }
 
-export type TurnitinEngine = "ppe" | "turnitinsai";
+export interface DownloaderServiceDto {
+  id: string;
+  name: string;
+  url: string | null;
+  image: string | null;
+  status: string | null;
+  dailyLimit: number | null;
+}
 
+export interface DownloaderHistoryDto {
+  id: string | null;
+  requestUrl: string | null;
+  status: string | null;
+  method: string | null;
+  downloadUrl: string | null;
+  createdAt: string | null;
+}
+
+export interface DownloaderStatusDto {
+  ok: true;
+  service: DownloaderServiceDto;
+  quota: { used: number; limit: number | null; available: boolean };
+  history: DownloaderHistoryDto[];
+  pagination: { page: number; limit: number; total: number; totalPages: number };
+  historyError: string | null;
+}
+
+export type TurnitinEngine = "ppe" | "turnitinsai";
 export interface TurnitinItemDto {
   id: string;
   historyId: string | null;
@@ -303,7 +329,8 @@ export interface AccessLogDto {
     | "backup"
     | "turnitin-check"
     | "cdn-upload"
-    | "cdn-delete";
+    | "cdn-delete"
+    | "downloader-request";
   ok: number;
   ip: string;
   user_agent: string | null;
@@ -423,6 +450,15 @@ export const api = {
     req<{ ok: true; accounts: ListAccountDto[] }>(`/api/accounts/${accountId}/apps/${encodeURIComponent(appId)}/list-accounts/fetch`, {
       method: "POST",
       body: "{}",
+    }),
+  downloaderStatus: (accountId: string, appId: string, page = 1, limit = 10) =>
+    req<DownloaderStatusDto>(
+      `/api/accounts/${accountId}/apps/${encodeURIComponent(appId)}/downloader?page=${page}&limit=${limit}`,
+    ),
+  downloaderSubmit: (accountId: string, appId: string, requestUrl: string, format?: string) =>
+    req<{ ok: true; message: string }>(`/api/accounts/${accountId}/apps/${encodeURIComponent(appId)}/downloader/submit`, {
+      method: "POST",
+      body: JSON.stringify({ requestUrl, ...(format ? { format } : {}) }),
     }),
   turnitinStatus: (accountId: string, page = 1, limit = 7, engine?: TurnitinEngine) =>
     req<TurnitinStatusDto>(

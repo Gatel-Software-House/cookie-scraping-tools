@@ -54,6 +54,25 @@ Input : {"mode":"manual-account","accessToken":str,"type":str}
 Output: {"ok":true,"accounts":[...format sama seperti list-account...]}
       | {"ok":false,"error":str}
 
+Mode "downloader-status" -- app bertipe "link" yang URL-nya
+premiumportal.id/downloader/{service} (Creative-Fabrica, Pngtree, Slidesdocs,
+Envato-Elements, IconScout, Magnific, Vecteezy). Halaman ini punya Server Action
+getDownloaderServiceAction, checkDownloaderLimitAction, dan
+getDownloaderHistoryAction (ditemukan dari chunk /downloader/{service}).
+Bukan cookie/kredensial: pengguna mengirim tautan aset, provider memproses.
+Input : {"mode":"downloader-status","accessToken":str,"type":str,
+         "page":int?,"limit":int?}
+Output: {"ok":true,"service":{...},"quota":{used,limit,available},
+         "history":[{requestUrl,status,method,downloadUrl,createdAt}],
+         "pagination":{...}}
+      | {"ok":false,"error":str}
+
+Mode "downloader-submit" -- kirim 1 permintaan unduh lewat Server Action
+submitDownloaderAction({requestUrl, service}); hasilnya muncul di riwayat
+(status "processing" -> "Done by Admin"/"Done by System").
+Input : {"mode":"downloader-submit","accessToken":str,"type":str,"requestUrl":str}
+Output: {"ok":true,"message":str} | {"ok":false,"error":str}
+
 Mode "similarity-status" / "similarity-submit" / "similarity-progress" --
 Turnitin / Similarity Checker di ppe.premiumportal.id/dashboard/similarity-checker
 (fitur dari ekstensi Premium Portal Extended 1.0.1, dan tujuan redirect
@@ -372,6 +391,31 @@ def get_manual_account(session, service_name: str) -> dict:
     return parsed
 
 
+def _call_downloader_action(session, path: str, action_name: str, args, timeout: int = 30):
+    """Panggil Server Action halaman /downloader/{service}; hash digali ulang saat basi."""
+    r = None
+    for force in (False, True):
+        actions, page_res = find_actions_on(session, BASE, path, [action_name], force_refresh=force)
+        action_hash = actions.get(action_name)
+        if not action_hash:
+            if page_res.status_code >= 400:
+                return {"success": False, "errors": f"downloader page HTTP {page_res.status_code}"}
+            return {"success": False, "errors": f"{action_name} not found (site markup changed?)"}
+        r = call_action_on(session, BASE, path, action_hash, args, timeout=timeout)
+        if not _is_stale_action_response(r):
+            parsed = extract_data_line(r.text)
+            if parsed is None:
+                return {"success": False, "errors": f"unexpected response (status {r.status_code})"}
+            return parsed
+    return {"success": False, "errors": f"unexpected response (status {r.status_code if r is not None else 0})"}
+
+
+def get_downloader_service(session, service_name: str) -> dict:
+    """getDownloaderServiceAction(name) -> {data:{data:{_id,name,url,image,status,limit}}}."""
+    path = "/downloader/" + quote(service_name, safe="")
+    return _call_downloader_action(session, path, "getDownloaderServiceAction", [service_name])
+
+
 def do_login(session, email, password) -> dict:
     login_hash, page_res, r = _call_named_action(
         session,
@@ -482,6 +526,136 @@ def run_manual_account(req: dict):
             }
         )
     print(json.dumps({"ok": True, "accounts": accounts}))
+
+def run_downloader_status(req: dict):
+    access_token = req.get("accessToken")
+    service_name = req.get("type")
+    if not access_token or not service_name:
+        print(json.dumps({"ok": False, "error": "accessToken and type are required"}))
+        return
+    page = int(req.get("page") or 1)
+    limit = int(req.get("limit") or 10)
+    session = requests.Session(impersonate=UA_IMPERSONATE)
+    session.cookies.set("accessToken", access_token, domain="premiumportal.id")
+    path = "/downloader/" + quote(service_name, safe="")
+    try:
+        svc_res = get_downloader_service(session, service_name)
+        if not svc_res.get("success"):
+            print(json.dumps({"ok": False, "error": svc_res.get("errors") or "failed to load downloader service"}))
+            return
+        svc = ((svc_res.get("data") or {}).get("data")) or {}
+        service_id = svc.get("_id")
+        if not service_id:
+            print(json.dumps({"ok": False, "error": "downloader service not found"}))
+            return
+        quota = {"used": 0, "limit": svc.get("limit"), "available": True}
+        limit_res = _call_downloader_action(session, path, "checkDownloaderLimitAction", [service_id])
+        if limit_res.get("success"):
+            q = ((limit_res.get("data") or {}).get("data")) or {}
+            quota = {
+                "used": int(q.get("used") or 0),
+                "limit": q.get("limit"),
+                "available": bool(q.get("serviceAvailable", True)),
+            }
+        hist_res = _call_downloader_action(
+            session, path, "getDownloaderHistoryAction", [service_name, page, limit]
+        )
+        rows: list[dict] = []
+        pagination = {"page": page, "limit": limit, "total": 0, "totalPages": 1}
+        history_error = None
+        if hist_res.get("success"):
+            hdata = hist_res.get("data") or {}
+            for row in hdata.get("data") or []:
+                if not isinstance(row, dict):
+                    continue
+                rows.append(
+                    {
+                        "id": row.get("_id"),
+                        "requestUrl": row.get("requestUrl"),
+                        "status": row.get("status"),
+                        "method": row.get("method"),
+                        "downloadUrl": row.get("urlDownload"),
+                        "createdAt": row.get("createdAt"),
+                    }
+                )
+            pg = hdata.get("pagination") or {}
+            pagination = {
+                "page": int(pg.get("page") or page),
+                "limit": int(pg.get("limit") or limit),
+                "total": int(pg.get("total") or len(rows)),
+                "totalPages": int(pg.get("totalPage") or 1),
+            }
+        else:
+            history_error = hist_res.get("errors") or "failed to load download history"
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+        return
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "service": {
+                    "id": service_id,
+                    "name": svc.get("name") or service_name,
+                    "url": svc.get("url"),
+                    "image": svc.get("image"),
+                    "status": svc.get("status"),
+                    "dailyLimit": svc.get("limit"),
+                },
+                "quota": quota,
+                "history": rows,
+                "pagination": pagination,
+                "historyError": history_error,
+            }
+        )
+    )
+
+
+def run_downloader_submit(req: dict):
+    """Antre permintaan unduh: submitDownloaderAction({requestUrl, service}) -- hasil
+    muncul di riwayat (status "processing" -> "Done by Admin"/"Done by System")."""
+    access_token = req.get("accessToken")
+    service_name = req.get("type")
+    request_url = (req.get("requestUrl") or "").strip()
+    if not access_token or not service_name:
+        print(json.dumps({"ok": False, "error": "accessToken and type are required"}))
+        return
+    if not request_url:
+        print(json.dumps({"ok": False, "error": "requestUrl is required"}))
+        return
+    session = requests.Session(impersonate=UA_IMPERSONATE)
+    session.cookies.set("accessToken", access_token, domain="premiumportal.id")
+    path = "/downloader/" + quote(service_name, safe="")
+    try:
+        svc_res = get_downloader_service(session, service_name)
+        if not svc_res.get("success"):
+            print(json.dumps({"ok": False, "error": svc_res.get("errors") or "downloader service not found"}))
+            return
+        svc = ((svc_res.get("data") or {}).get("data")) or {}
+        service_id = svc.get("_id")
+        if not service_id:
+            print(json.dumps({"ok": False, "error": "downloader service not found"}))
+            return
+        if str(svc.get("status") or "").lower() == "maintenance":
+            print(json.dumps({"ok": False, "error": "This downloader service is under maintenance."}))
+            return
+        payload = {"requestUrl": request_url, "service": service_id}
+        fmt = req.get("format")
+        if service_name.strip().lower() == "iconscout" and fmt:
+            payload["type"] = fmt
+        res = _call_downloader_action(session, path, "submitDownloaderAction", [payload])
+        if not res.get("success"):
+            data = res.get("data") if isinstance(res.get("data"), dict) else {}
+            err = res.get("errors") or data.get("errors") or "download request rejected"
+            print(json.dumps({"ok": False, "error": err}))
+            return
+        data = res.get("data") if isinstance(res.get("data"), dict) else {}
+        message = res.get("message") or data.get("message") or "Download request submitted"
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+        return
+    print(json.dumps({"ok": True, "message": message}))
+
 
 def _resolve_cdn_url(doc: str | None, cdn_base: str = PPE_CDN) -> str | None:
     if not doc:
@@ -1151,6 +1325,12 @@ def main():
         return
     if req.get("mode") == "manual-account":
         run_manual_account(req)
+        return
+    if req.get("mode") == "downloader-status":
+        run_downloader_status(req)
+        return
+    if req.get("mode") == "downloader-submit":
+        run_downloader_submit(req)
         return
     if req.get("mode") == "similarity-status":
         run_similarity_status(req)

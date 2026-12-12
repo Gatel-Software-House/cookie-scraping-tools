@@ -150,7 +150,8 @@ function targetApps(
       if (a.target_type === "autofill") return true;
       return a.target_type === "link" && !isTurnitinApp(a);
     }
-    return a.target_type === "cookies";
+    // "local" (mis. Exclusive Disney+ Hotstar) tetap menjawab get-cookies per item.
+    return a.target_type === "cookies" || a.target_type === "local";
   });
 }
 

@@ -23,11 +23,12 @@ const EVENT_LABEL: Record<AccessLogDto["event"], string> = {
   "turnitin-check": "Turnitin check",
   "cdn-upload": "CDN upload",
   "cdn-delete": "CDN delete",
+  "downloader-request": "Downloader request",
 };
 
 const EVENTS: Record<"auth" | "cookie", AccessLogDto["event"][]> = {
   auth: ["login", "logout", "settings-change", "force-logout", "account-change", "backup"],
-  cookie: ["cookie-get", "cookie-download", "session-download", "creds-get", "creds-view", "turnitin-check", "cdn-upload", "cdn-delete"],
+  cookie: ["cookie-get", "cookie-download", "session-download", "creds-get", "creds-view", "turnitin-check", "cdn-upload", "cdn-delete", "downloader-request"],
 };
 
 const clock = (ts: number) => new Date(ts * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });

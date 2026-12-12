@@ -209,8 +209,44 @@ A live scan of the catalog shows the same endpoint works for **every
 | Komik Klasik | 1 |
 
 `"cookies"` and `"list"` apps answer `400` from that endpoint, so they keep
-their own flow (cookies / shared account list). `"link"` apps with 0 items
-(Creative-Fabrica, Pngtree, Slidesdocs, info ChatGPT) stay direct links.
+their own flow (cookies / shared account list). `"link"` apps whose URL is
+`premiumportal.id/downloader/{service}` use the downloader flow below; plain
+info pages such as `info ChatGPT` (`/info/gptnew`) stay direct links.
+
+## Downloader apps (Creative-Fabrica, Pngtree, Slidesdocs, etc.)
+
+Some `"link"` apps point to `premiumportal.id/downloader/{service}` and have 0
+catalog items. They are not cookie apps: the portal downloads an asset for you.
+Reverse-engineered from the page's JS chunks; the page
+uses four Next.js Server Actions, all called against
+`premiumportal.id/downloader/{service}` with the same `accessToken` cookie:
+
+- `getDownloaderServiceAction(service)` -> `{_id, name, url, image, status, limit}`
+- `checkDownloaderLimitAction(serviceId)` -> `{used, limit, serviceAvailable}`
+- `getDownloaderHistoryAction(service, page, limit)` -> rows
+  `{requestUrl, status, method, urlDownload, createdAt}` + `pagination`
+- `submitDownloaderAction({requestUrl, service: serviceId})` -> queues the
+  download (`status: "processing"`, later `"Done by Admin"`/`"Done by System"`;
+  finished rows carry `urlDownload`).
+
+In the dashboard these apps now show the **Downloader** badge/filter instead of
+"Links only": pick the app, paste an asset link from that service, press
+**Request download**, and the history below polls until the file is ready with
+a **Download** button. The daily quota (`used/limit`) and service availability
+window (06.00–24.00 WIB) are shown at the top. Requests are always manual. For
+downloader apps that also have catalog items (Envato-Elements, IconScout,
+Magnific, Vecteezy) the downloader panel appears above the usual per-item
+credential list, so both flows stay available.
+
+## Exclusive Disney+ Hotstar and `"local"` apps
+
+Exclusive Disney+ Hotstar is listed with `targetType: "local"` and its app URL
+points at `/pages/maintenance`, but its items still answer
+`GET /extensions/get-cookies/{itemId}` with normal ready-to-use Disney+ cookies
+(verified live). The dashboard therefore treats `"local"` like `"cookies"`:
+pick an item, click **Get**, copy/download the cookie JSON. It is also included
+in the cookie backup/refresh jobs. `"local"` items do **not** support
+`/items/creds/single/{itemId}` (`400`, "Tipe tidak didukung untuk credentials").
 
 ## Turnitin / Similarity Checker (Premium Portal Extended)
 

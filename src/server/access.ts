@@ -5,7 +5,7 @@ import { db, now } from "./db.js";
 /** Riwayat akses dashboard: siapa (akun, IP, perangkat) login dan mengambil cookie apa. */
 
 const AUTH_EVENTS = ["login", "logout", "settings-change", "force-logout", "account-change", "backup"] as const;
-const COOKIE_EVENTS = ["cookie-get", "cookie-download", "session-download", "creds-get", "creds-view", "turnitin-check", "cdn-upload", "cdn-delete"] as const;
+const COOKIE_EVENTS = ["cookie-get", "cookie-download", "session-download", "creds-get", "creds-view", "turnitin-check", "cdn-upload", "cdn-delete", "downloader-request"] as const;
 export type AccessType = "auth" | "cookie";
 export type AccessEvent = (typeof AUTH_EVENTS)[number] | (typeof COOKIE_EVENTS)[number];
 
