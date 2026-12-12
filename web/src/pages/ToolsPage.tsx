@@ -1360,6 +1360,8 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
                         )}
                       </div>
                     </div>
+                  ) : sending && idx === messages.length - 1 && !(m.content ?? "").trim() ? (
+                    <TypingDots key={m.id ?? idx} />
                   ) : (
                     <div key={m.id ?? idx} className="group flex items-start gap-3.5">
                       <div className="mt-0.5 grid size-7 shrink-0 place-content-center rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400">
