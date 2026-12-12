@@ -135,7 +135,7 @@ export function AppShell({
 
       <div className="min-w-0 flex-1 overflow-y-auto">
         <ShellContext.Provider value={{ openMenu: () => setMobileOpen(true), logout: () => void handleLogout() }}>
-          <div key={path.split("/")[1] || "home"} className="page-enter min-h-full">
+          <div key={path.split("/")[1] || "home"} className="page-enter h-full min-h-full">
             {children}
           </div>
         </ShellContext.Provider>

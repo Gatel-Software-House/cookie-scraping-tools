@@ -29,6 +29,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { Markdown } from "@/components/Markdown";
 import { PageHeader } from "@/components/PageHeader";
 import { AccountPicker, EmptyState, SearchField } from "@/components/filters";
 import { Badge } from "@/components/ui/badge";
@@ -1021,16 +1022,45 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
       setSending(false);
     }
   }
-  function handleDrop(e: React.DragEvent) {
-    e.preventDefault();
-    setDragging(false);
-    if (e.dataTransfer.files.length) void addFiles(e.dataTransfer.files);
-  }
-
+  const dragDepth = useRef(0);
   return (
-    <div className="grid gap-4 lg:grid-cols-[240px_1fr]">
+    <div
+      className="relative grid min-h-[420px] gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[240px_1fr] lg:grid-rows-[minmax(0,1fr)]"
+      onDragEnter={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        dragDepth.current += 1;
+        setDragging(true);
+      }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+      }}
+      onDragLeave={() => {
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (dragDepth.current === 0) setDragging(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        dragDepth.current = 0;
+        setDragging(false);
+        if (e.dataTransfer.files.length) void addFiles(e.dataTransfer.files);
+      }}
+    >
+      {dragging && (
+        <div className="pointer-events-none absolute inset-0 z-20 grid place-items-center rounded-2xl border-2 border-dashed border-amber-500/70 bg-background/80 backdrop-blur-[1px]">
+          <div className="flex flex-col items-center gap-2 text-center">
+            <div className="grid size-11 place-content-center rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-400">
+              <ImagePlus className="size-5" />
+            </div>
+            <p className="text-sm font-medium">Drop files to attach</p>
+            <p className="text-xs text-muted-foreground">
+              {kind === "research" ? "PDF only" : "Images or PDF, up to 4 files"}
+            </p>
+          </div>
+        </div>
+      )}
       {/* Claude-style compact history sidebar */}
-      <aside className="flex flex-col rounded-2xl border bg-card/70 p-3 h-[560px]">
+      <aside className="flex max-h-40 min-h-0 flex-col rounded-2xl border bg-card/70 p-3 lg:max-h-none lg:h-full">
         <Button
           variant="outline"
           className="mb-3 w-full justify-start gap-2 rounded-xl border-dashed font-medium"
@@ -1081,9 +1111,9 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
       </aside>
 
       {/* Claude-style centered editorial chat canvas */}
-      <div className="flex h-[560px] flex-col rounded-2xl border bg-card shadow-xs overflow-hidden">
+      <div className="flex min-h-[420px] min-w-0 flex-col overflow-hidden rounded-2xl border bg-card shadow-xs lg:min-h-0">
         <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
-          <div className="mx-auto flex max-w-2xl flex-col gap-5">
+          <div className="mx-auto flex max-w-3xl flex-col gap-5">
             {messages.length === 0 && !sending ? (
               <div className="flex min-h-[320px] flex-col items-center justify-center text-center">
                 <div className="mb-4 grid size-12 place-content-center rounded-2xl bg-amber-500/12 text-amber-600 dark:text-amber-400">
@@ -1135,9 +1165,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
                         <Sparkles className="size-3.5" />
                       </div>
                       <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="text-sm leading-relaxed whitespace-pre-wrap text-foreground">
-                          {m.content}
-                        </div>
+                        <Markdown content={m.content ?? ""} />
                         {attachments.length > 0 && (
                           <div className="flex flex-wrap gap-2 pt-1">
                             {attachments.map((f, i) => (
@@ -1173,16 +1201,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
               e.preventDefault();
               void sendMessage();
             }}
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragging(true);
-            }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={handleDrop}
-            className={cn(
-              "mx-auto max-w-2xl rounded-2xl border bg-background p-3 shadow-xs transition focus-within:border-amber-500/50 focus-within:ring-2 focus-within:ring-amber-500/15",
-              dragging && "border-amber-500/60 ring-2 ring-amber-500/20",
-            )}
+            className="mx-auto max-w-3xl rounded-2xl border bg-background p-3 shadow-xs transition focus-within:border-amber-500/50 focus-within:ring-2 focus-within:ring-amber-500/15"
           >
             <input
               ref={fileInputRef}
@@ -1450,13 +1469,18 @@ export function ToolsPage({
   const currentTool = TOOLS.find((t) => t.id === activeTool && (isAdmin || !t.adminOnly)) ?? null;
 
   return (
-    <div className="min-h-full">
+    <div className="flex h-full min-h-full flex-col">
       <PageHeader
         title="AI Tools"
         subtitle={isAdmin ? "Semua tool PPE langsung dari dashboard, plus Coding Portal keys." : "Tool PPE yang tersedia untuk akun kamu."}
       />
 
-      <main className="mx-auto flex max-w-5xl flex-col gap-5 px-4 py-6 sm:px-6 sm:py-8">
+      <main
+        className={cn(
+          "mx-auto flex min-h-0 w-full flex-1 flex-col gap-5 px-4 py-6 sm:px-6",
+          activeTool === "chat" || activeTool === "research" ? "max-w-7xl py-4 sm:py-6" : "max-w-5xl sm:py-8",
+        )}
+      >
         {!accounts ? (
           <Skeleton className="h-9 w-72" />
         ) : accounts.length === 0 ? (
@@ -1476,7 +1500,7 @@ export function ToolsPage({
         )}
 
         {currentTool && accountId ? (
-          <div className="flex flex-col gap-4">
+          <div className="flex min-h-0 flex-1 flex-col gap-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Button variant="outline" size="sm" onClick={() => setActiveTool(null)}>
