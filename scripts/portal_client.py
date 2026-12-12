@@ -1652,54 +1652,60 @@ def _collect_agent_files(evt, out: list[dict]) -> None:
     for v in evt.values():
         if isinstance(v, (dict, list)):
             _collect_agent_files(v, out)
+_FLIGHT_LINE = re.compile(r"^([0-9a-f]{1,2}):(.*)$")
+def _agent_line(raw_line: str) -> tuple[str, list[dict]]:
+    """Parse satu baris stream AI (SSE `data:` atau RSC flight `0:"..."`)."""
+    line = raw_line.strip()
+    if not line:
+        return "", []
+    files: list[dict] = []
+    payload = line[5:].strip() if line.startswith("data:") else None
+    if payload is None:
+        m = _FLIGHT_LINE.match(line)
+        if not m:
+            return "", []
+        payload = m.group(2)
+        if m.group(1) == "0":
+            try:
+                chunk = json.loads(payload)
+            except json.JSONDecodeError:
+                return "", []
+            return (chunk, []) if isinstance(chunk, str) else ("", [])
+    if payload == "[DONE]":
+        return "", []
+    try:
+        obj = json.loads(payload)
+    except json.JSONDecodeError:
+        return "", []
+    if not isinstance(obj, dict):
+        return "", []
+    text = ""
+    for key in ("content", "delta", "text"):
+        v = obj.get(key)
+        if isinstance(v, str):
+            text = v
+            break
+    else:
+        choices = obj.get("choices")
+        if isinstance(choices, list) and choices:
+            delta = (choices[0] or {}).get("delta") or {}
+            if isinstance(delta.get("content"), str):
+                text = delta["content"]
+    if obj.get("type") in ("ai-chat-file", "file"):
+        _collect_agent_files(obj, files)
+    return text, files
 def _parse_agent_stream(raw_text: str) -> tuple[str, list[dict]]:
     """Parse balasan AI menjadi (teks, file).
-
     Dua bentuk dipakai portal: SSE (`data: {...}` untuk AI Chat) dan RSC flight
     (`0:"potongan teks"` untuk Research Assistant). Keduanya boleh membawa file.
     """
     text: list[str] = []
     files: list[dict] = []
-    flight = re.compile(r"^([0-9a-f]{1,2}):(.*)$")
     for line in raw_text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        payload = line[5:].strip() if line.startswith("data:") else None
-        if payload is None:
-            m = flight.match(line)
-            if not m:
-                continue
-            payload = m.group(2)
-            if m.group(1) == "0":
-                try:
-                    chunk = json.loads(payload)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(chunk, str):
-                    text.append(chunk)
-                continue
-        if payload == "[DONE]":
-            continue
-        try:
-            obj = json.loads(payload)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        for key in ("content", "delta", "text"):
-            v = obj.get(key)
-            if isinstance(v, str):
-                text.append(v)
-                break
-        else:
-            choices = obj.get("choices")
-            if isinstance(choices, list) and choices:
-                delta = (choices[0] or {}).get("delta") or {}
-                if isinstance(delta.get("content"), str):
-                    text.append(delta["content"])
-        if obj.get("type") in ("ai-chat-file", "file"):
-            _collect_agent_files(obj, files)
+        chunk, chunk_files = _agent_line(line)
+        if chunk:
+            text.append(chunk)
+        files.extend(chunk_files)
     if not text and not files:
         try:
             obj = json.loads(raw_text)
@@ -1709,7 +1715,7 @@ def _parse_agent_stream(raw_text: str) -> tuple[str, list[dict]]:
         except json.JSONDecodeError:
             pass
     return "".join(text), files
-def run_ppe_chat_send(req: dict):
+def run_ppe_chat_send(req: dict, stream_output: bool = False):
     access_token = req.get("accessToken")
     conv_id = (req.get("conversationId") or "").strip()
     content = (req.get("content") or "").strip()
@@ -1744,12 +1750,26 @@ def run_ppe_chat_send(req: dict):
             headers=headers,
             data=body,
             timeout=180,
+            stream=stream_output,
         )
         if r.status_code in (401, 403):
             print(json.dumps({"ok": False, "error": f"status {r.status_code}: session expired or unauthorized"}))
             return
         if r.status_code >= 400:
             print(json.dumps({"ok": False, "error": f"HTTP {r.status_code}: {r.text[:300]}"}))
+            return
+        if stream_output:
+            files: list[dict] = []
+            for raw in r.iter_lines():
+                if raw is None:
+                    continue
+                line = raw.decode("utf-8", "ignore") if isinstance(raw, bytes) else raw
+                chunk, chunk_files = _agent_line(line)
+                if chunk:
+                    print(json.dumps({"delta": chunk}), flush=True)
+                if chunk_files:
+                    files.extend(chunk_files)
+            print(json.dumps({"done": True, "files": files}), flush=True)
             return
         reply_text, reply_files = _parse_agent_stream(r.text)
         print(json.dumps({"ok": True, "reply": reply_text, "files": reply_files}))
@@ -1972,6 +1992,9 @@ def main():
         return
     if req.get("mode") == "ppe-chat-send":
         run_ppe_chat_send(req)
+        return
+    if req.get("mode") == "ppe-chat-send-stream":
+        run_ppe_chat_send(req, stream_output=True)
         return
     if req.get("mode") == "ppe-attachment":
         run_ppe_attachment(req)

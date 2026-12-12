@@ -21,6 +21,7 @@ import {
   MessageSquareText,
   PenLine,
   Plus,
+  Pin,
   Presentation,
   RefreshCw,
   ShieldCheck,
@@ -441,6 +442,16 @@ function CodingPortalPanel({ accountId }: { accountId: string }) {
   );
 }
 // ---------- Translation Workspace ----------
+interface TranslateHistoryItem {
+  id?: string;
+  title?: string;
+  textFrom?: string;
+  textTo?: string;
+  languageFrom?: string;
+  languageFromName?: string;
+  languageToName?: string;
+  createdAt?: string;
+}
 function TranslationPanel({ accountId }: { accountId: string }) {
   const [languages, setLanguages] = useState<PpeLanguageDto[]>([]);
   const [sourceLang, setSourceLang] = useState("auto");
@@ -448,6 +459,18 @@ function TranslationPanel({ accountId }: { accountId: string }) {
   const [text, setText] = useState("");
   const [output, setOutput] = useState("");
   const [translating, setTranslating] = useState(false);
+  const [history, setHistory] = useState<TranslateHistoryItem[] | null>(null);
+  const loadHistory = useCallback(async () => {
+    try {
+      const res = await api.ppeTranslateHistory(accountId);
+      setHistory(res.items as unknown as TranslateHistoryItem[]);
+    } catch {
+      setHistory([]);
+    }
+  }, [accountId]);
+  useEffect(() => {
+    void loadHistory();
+  }, [loadHistory]);
 
   useEffect(() => {
     void api.ppeTranslateLanguages(accountId).then((res) => {
@@ -464,6 +487,7 @@ function TranslationPanel({ accountId }: { accountId: string }) {
       const res = await api.ppeTranslateText(accountId, { text: text.trim(), sourceLang, targetLang });
       setOutput(res.translation.textTo ?? "");
       toast.success("Translated");
+      void loadHistory();
     } catch (err) {
       toast.error("Translation failed", err instanceof Error ? err.message : "Unknown error");
     } finally {
@@ -538,6 +562,62 @@ function TranslationPanel({ accountId }: { accountId: string }) {
             <Languages className="size-4" />
             {translating ? "Translating…" : "Translate"}
           </Button>
+        </div>
+        <div className="border-t border-border/60 pt-3">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">History</span>
+            <button
+              type="button"
+              onClick={() => void loadHistory()}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <RefreshCw className="size-3" />
+              Refresh
+            </button>
+          </div>
+          {!history ? (
+            <Skeleton className="h-16 w-full" />
+          ) : history.length === 0 ? (
+            <p className="py-2 text-xs text-muted-foreground">No translations yet.</p>
+          ) : (
+            <ul className="max-h-64 divide-y divide-border/50 overflow-y-auto">
+              {history.map((item) => (
+                <li key={item.id} className="group flex items-center gap-2 py-2 text-sm">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setText(item.textFrom ?? "");
+                      setOutput(item.textTo ?? "");
+                      if (item.languageFrom) setSourceLang(item.languageFrom);
+                    }}
+                    className="min-w-0 flex-1 text-left"
+                    title="Open in editor"
+                  >
+                    <div className="truncate font-medium">{item.title || item.textFrom || "Untitled"}</div>
+                    <div className="truncate text-[11px] text-muted-foreground">
+                      {item.languageFromName ?? "Auto"} → {item.languageToName ?? "–"}
+                      {item.createdAt ? ` · ${fmtDate(item.createdAt)}` : ""}
+                    </div>
+                  </button>
+                  {item.id && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void api
+                          .ppeTranslateDelete(accountId, item.id!)
+                          .then(() => setHistory((prev) => prev?.filter((x) => x.id !== item.id) ?? null))
+                          .catch((err: Error) => toast.error("Delete failed", err.message));
+                      }}
+                      aria-label="Delete translation"
+                      className="hidden size-7 shrink-0 place-content-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive group-hover:grid"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </CardContent>
     </Card>
@@ -775,12 +855,12 @@ function TypingDots() {
         <Sparkles className="size-3.5 animate-pulse" />
       </div>
       <div className="flex items-center gap-2.5 pt-1.5">
-        <span className="inline-flex items-center gap-1" aria-label="Sedang mengetik">
+        <span className="inline-flex items-center gap-1" aria-label="Assistant is typing">
           <span className="size-1.5 rounded-full bg-amber-500/80 animate-bounce [animation-delay:0ms]" />
           <span className="size-1.5 rounded-full bg-amber-500/80 animate-bounce [animation-delay:150ms]" />
           <span className="size-1.5 rounded-full bg-amber-500/80 animate-bounce [animation-delay:300ms]" />
         </span>
-        <span className="text-xs text-muted-foreground animate-pulse">Sedang mengetik…</span>
+        <span className="text-xs text-muted-foreground animate-pulse">Typing…</span>
       </div>
     </div>
   );
@@ -872,8 +952,36 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
   const [thinking, setThinking] = useState(false);
   const [pending, setPending] = useState<PendingFile[]>([]);
   const [dragging, setDragging] = useState(false);
+  const [search, setSearch] = useState("");
+  const [pinned, setPinned] = useState<string[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const pinKey = `chat-pins:${kind}:${accountId}`;
+  useEffect(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(pinKey) ?? "[]");
+      setPinned(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : []);
+    } catch {
+      setPinned([]);
+    }
+  }, [pinKey]);
+  function togglePin(id: string) {
+    setPinned((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      localStorage.setItem(pinKey, JSON.stringify(next));
+      return next;
+    });
+  }
+  const visibleItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return (items ?? [])
+      .filter((it) => !q || (it.title ?? "").toLowerCase().includes(q))
+      .sort((a, b) => {
+        const pa = pinned.includes(a.resultId ?? a.id) ? 1 : 0;
+        const pb = pinned.includes(b.resultId ?? b.id) ? 1 : 0;
+        return pb - pa;
+      });
+  }, [items, search, pinned]);
 
   const loadList = useCallback(async () => {
     try {
@@ -891,6 +999,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
   }, [loadList]);
 
   useEffect(() => {
+    if (messages.length === 0 && !sending) return;
     scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, sending]);
 
@@ -984,6 +1093,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
     const content = (rawText ?? prompt).trim();
     if ((!content && pending.length === 0) || sending) return;
     const attachments = pending;
+    const baseLength = messages.length;
     setSending(true);
     setPending([]);
     try {
@@ -1005,22 +1115,60 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
           content,
           files: attachments.map((f) => ({ name: f.name, type: f.mimeType, size: f.size, url: f.preview ?? undefined })),
         },
+        { role: "assistant", content: "" },
       ]);
       if (!rawText) setPrompt("");
+      let streamed = "";
+      const onDelta = (delta: string) => {
+        streamed += delta;
+        setMessages((prev) => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (last?.role === "assistant") next[next.length - 1] = { ...last, content: last.content + delta };
+          return next;
+        });
+      };
       // Research memakai /v1/citation-chat, bukan /v1/chat (salah endpoint -> 502).
+      // PPE AI Chat saat ini hanya menerima model "auto" (model eksplisit ditolak 500).
       const replyRes = kind === "chat"
-        ? await api.ppeChatSend(accountId, convId, { content, webSearch, thinking, files })
-        : await api.ppeCitationSend(accountId, convId, { content, webSearch, thinking, files });
-      setMessages((prev) => [
-        ...prev,
-        { role: "assistant", content: replyRes.reply || "(empty response)", generatedFiles: replyRes.files ?? [] },
-      ]);
+        ? await api.ppeChatSendStream(accountId, convId, { content, webSearch, thinking, files }, onDelta)
+        : await api.ppeCitationSendStream(accountId, convId, { content, webSearch, thinking, files }, onDelta);
+      setMessages((prev) => {
+        const next = [...prev];
+        const last = next[next.length - 1];
+        if (last?.role === "assistant") {
+          next[next.length - 1] = {
+            ...last,
+            content: replyRes.reply || streamed || "(empty response)",
+            generatedFiles: replyRes.files ?? [],
+          };
+        }
+        return next;
+      });
+      void loadList();
     } catch (err) {
       setPending(attachments);
+      // Buang bubble pesan yang gagal supaya retry tidak menduplikasi.
+      setMessages((prev) => prev.slice(0, baseLength));
       toast.error("Send failed", err instanceof Error ? err.message : "Unknown error");
     } finally {
       setSending(false);
     }
+  }
+  function exportTranscript() {
+    if (messages.length === 0) return;
+    const title = visibleItems.find((it) => (it.resultId ?? it.id) === activeId)?.title || (kind === "chat" ? "AI Chat" : "Research");
+    const body = messages
+      .map((m) => `## ${m.role === "user" ? "User" : "Assistant"}\n\n${m.content ?? ""}`)
+      .join("\n\n---\n\n");
+    const blob = new Blob([`# ${title}\n\n${body}\n`], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${title.replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "conversation"}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success("Transcript exported", `${messages.length} messages`);
   }
   const dragDepth = useRef(0);
   return (
@@ -1069,19 +1217,29 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
           <Plus className="size-4 text-amber-500" />
           New chat
         </Button>
+        <Input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search chats…"
+          aria-label="Search chats"
+          className="mb-2 h-8 rounded-lg text-xs"
+        />
         <div className="mb-1.5 px-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
           Recent
         </div>
         <div className="flex-1 overflow-y-auto pr-1">
           {!items ? (
             <Skeleton className="h-24 w-full rounded-xl" />
-          ) : items.length === 0 ? (
-            <p className="px-2 py-4 text-xs text-muted-foreground">No chats yet. Start below.</p>
+          ) : visibleItems.length === 0 ? (
+            <p className="px-2 py-4 text-xs text-muted-foreground">
+              {items.length === 0 ? "No chats yet. Start below." : "No chats match your search."}
+            </p>
           ) : (
             <ul className="flex flex-col gap-0.5">
-              {items.map((it) => {
+              {visibleItems.map((it) => {
                 const targetId = it.resultId ?? it.id;
                 const active = activeId === targetId;
+                const isPinned = pinned.includes(targetId);
                 return (
                   <li key={it.id} className="group flex items-center gap-1">
                     <button
@@ -1093,6 +1251,18 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
                       )}
                     >
                       {it.title || "Untitled"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => togglePin(targetId)}
+                      aria-label={isPinned ? "Unpin chat" : "Pin chat"}
+                      aria-pressed={isPinned}
+                      className={cn(
+                        "size-6 shrink-0 place-content-center rounded-md text-muted-foreground hover:bg-amber-500/10 hover:text-amber-600",
+                        isPinned ? "grid text-amber-600" : "hidden group-hover:grid",
+                      )}
+                    >
+                      <Pin className={cn("size-3", isPinned && "fill-current")} />
                     </button>
                     <button
                       type="button"
@@ -1112,10 +1282,24 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
 
       {/* Claude-style centered editorial chat canvas */}
       <div className="flex min-h-[420px] min-w-0 flex-col overflow-hidden rounded-2xl border bg-card shadow-xs lg:min-h-0">
+        <div className="flex items-center justify-between gap-2 border-b border-border/60 px-4 py-2 sm:px-6">
+          <span className="truncate text-xs text-muted-foreground">
+            {kind === "chat" ? "AI Chat" : "Research"} · {messages.length} message{messages.length === 1 ? "" : "s"}
+          </span>
+          <button
+            type="button"
+            onClick={exportTranscript}
+            disabled={messages.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground transition hover:bg-muted hover:text-foreground disabled:opacity-40"
+          >
+            <Download className="size-3.5" />
+            Export .md
+          </button>
+        </div>
         <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
           <div className="mx-auto flex max-w-3xl flex-col gap-5">
             {messages.length === 0 && !sending ? (
-              <div className="flex min-h-[320px] flex-col items-center justify-center text-center">
+              <div className="flex min-h-[200px] flex-col items-center justify-center py-6 text-center">
                 <div className="mb-4 grid size-12 place-content-center rounded-2xl bg-amber-500/12 text-amber-600 dark:text-amber-400">
                   <Sparkles className="size-6" />
                 </div>
@@ -1143,7 +1327,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
                 {messages.map((m, idx) => {
                   const attachments = filesOf(m);
                   return m.role === "user" ? (
-                    <div key={m.id ?? idx} className="flex justify-end">
+                    <div key={m.id ?? idx} className="group flex justify-end">
                       <div className="flex max-w-[82%] flex-col items-end gap-2">
                         {attachments.length > 0 && (
                           <div className="flex flex-wrap justify-end gap-2">
@@ -1156,6 +1340,16 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
                           <div className="rounded-2xl bg-muted/90 px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap text-foreground">
                             {m.content}
                           </div>
+                        )}
+                        {m.content && (
+                          <button
+                            type="button"
+                            onClick={() => void copyText(m.content ?? "", "Message")}
+                            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground opacity-0 transition hover:bg-muted hover:text-foreground group-hover:opacity-100"
+                          >
+                            <Copy className="size-3" />
+                            Copy
+                          </button>
                         )}
                       </div>
                     </div>
@@ -1187,7 +1381,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
                     </div>
                   );
                 })}
-                {sending && <TypingDots />}
+                {sending && messages[messages.length - 1]?.role !== "assistant" && <TypingDots />}
               </>
             )}
             <div ref={scrollEndRef} />

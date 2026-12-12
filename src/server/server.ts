@@ -84,6 +84,7 @@ import {
   fetchSimilarityProgressLive,
   fetchSimilarityStatusLive,
   runPpeToolLive,
+  runPythonLines,
   submitSimilarityCheckLive,
   uploadCdnAssetLive,
 } from "./portal.js";
@@ -1712,25 +1713,25 @@ const CHAT_ATTACH_MAX_FILES = 4;
  * portal (`/v1/chat` vs `/v1/citation-chat`): memakai endpoint yang salah dibalas
  * 401 -> 502, yang dulu terjadi pada Research Assistant.
  */
-async function sendAgentMessage(
-  req: FastifyRequest<{
-    Params: { id: string; conversationId: string };
-    Body: {
-      content?: string;
-      model?: string;
-      webSearch?: boolean;
-      deepResearch?: boolean;
-      thinking?: boolean;
-      files?: { name?: string; mimeType?: string; base64?: string }[];
-    };
-  }>,
-  reply: FastifyReply,
-  kind: "chat" | "research",
-) {
-  if (!SAFE_PPE_ID.test(req.params.conversationId)) {
+type AgentMessageRequest = FastifyRequest<{
+  Params: { id: string; conversationId: string };
+  Body: {
+    content?: string;
+    model?: string;
+    webSearch?: boolean;
+    deepResearch?: boolean;
+    thinking?: boolean;
+    files?: { name?: string; mimeType?: string; base64?: string }[];
+  };
+}>;
+/** Validasi pesan + lampiran yang dipakai jalur normal dan jalur streaming. */
+function prepareAgentPayload(req: AgentMessageRequest, reply: FastifyReply) {
+  const reject = (error: string) => {
     reply.code(400);
-    return { error: "Invalid conversation id" };
-  }
+    reply.send({ error });
+    return null;
+  };
+  if (!SAFE_PPE_ID.test(req.params.conversationId)) return reject("Invalid conversation id");
   const content = (req.body?.content ?? "").trim();
   const inbound = Array.isArray(req.body?.files) ? req.body.files.slice(0, CHAT_ATTACH_MAX_FILES) : [];
   const files: { name: string; mimeType: string; base64: string }[] = [];
@@ -1740,8 +1741,7 @@ async function sendAgentMessage(
     const bytes = Buffer.from(f.base64, "base64");
     total += bytes.length;
     if (!bytes.length || total > CHAT_ATTACH_MAX_BYTES) {
-      reply.code(400);
-      return { error: `Attachments must total at most ${CHAT_ATTACH_MAX_BYTES / (1024 * 1024)} MB.` };
+      return reject(`Attachments must total at most ${CHAT_ATTACH_MAX_BYTES / (1024 * 1024)} MB.`);
     }
     files.push({
       name: basename(f.name || "file").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 120) || "file",
@@ -1750,26 +1750,72 @@ async function sendAgentMessage(
     });
   }
   if ((!content && files.length === 0) || content.length > 30_000) {
-    reply.code(400);
-    return { error: "Write a message or attach a file (max 30,000 characters)." };
+    return reject("Write a message or attach a file (max 30,000 characters).");
   }
-  return callPpeTool(
-    req,
-    reply,
-    req.params.id,
-    "ppe-chat-send",
-    {
-      conversationId: req.params.conversationId,
-      content,
-      kind,
-      files,
-      model: (req.body?.model ?? "auto").trim() || "auto",
-      webSearch: Boolean(req.body?.webSearch),
-      deepResearch: Boolean(req.body?.deepResearch),
-      thinking: Boolean(req.body?.thinking),
+  return {
+    conversationId: req.params.conversationId,
+    content,
+    files,
+    model: (req.body?.model ?? "auto").trim() || "auto",
+    webSearch: Boolean(req.body?.webSearch),
+    deepResearch: Boolean(req.body?.deepResearch),
+    thinking: Boolean(req.body?.thinking),
+  };
+}
+const AGENT_BODY_LIMIT = { ...USER, bodyLimit: Math.ceil(CHAT_ATTACH_MAX_BYTES / 3) * 4 + 64 * 1024 };
+async function sendAgentMessage(req: AgentMessageRequest, reply: FastifyReply, kind: "chat" | "research") {
+  const payload = prepareAgentPayload(req, reply);
+  if (!payload) return reply;
+  return callPpeTool(req, reply, req.params.id, "ppe-chat-send", { ...payload, kind }, {
+    logLabel: kind === "chat" ? "AI Chat message" : "Research Assistant message",
+    timeoutMs: 180_000,
+  });
+}
+interface AgentStreamEvent {
+  delta?: string;
+  done?: boolean;
+  files?: unknown[];
+  error?: string;
+}
+async function streamAgentMessage(req: AgentMessageRequest, reply: FastifyReply, kind: "chat" | "research") {
+  const payload = prepareAgentPayload(req, reply);
+  if (!payload) return reply;
+  if (!getAccount(req.params.id)) {
+    reply.code(404);
+    return { error: "Account not found" };
+  }
+  const accessToken = await portalAccessToken(req.params.id);
+  if (!accessToken) {
+    reply.code(409);
+    return { error: "No valid login session for this account yet. Wait for the worker to sign in." };
+  }
+  reply.hijack();
+  reply.raw.writeHead(200, {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-store",
+    Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
+  });
+  const send = (event: unknown) => reply.raw.write(`data: ${JSON.stringify(event)}\n\n`);
+  const res = await runPythonLines<AgentStreamEvent>(
+    "portal_client.py",
+    { mode: "ppe-chat-send-stream", accessToken, ...payload, kind },
+    (event) => {
+      if (event.delta) send({ delta: event.delta });
+      if (event.done) send({ done: true, files: event.files ?? [] });
+      if (event.error) send({ error: event.error });
     },
-    { logLabel: kind === "chat" ? "AI Chat message" : "Research Assistant message", timeoutMs: 180_000 },
+    180_000,
   );
+  if (!res.ok) send({ error: res.error });
+  reply.raw.write("data: [DONE]\n\n");
+  reply.raw.end();
+  logAccess(req, "ppe-tool", {
+    ok: res.ok,
+    accountId: req.params.id,
+    message: `${kind === "chat" ? "AI Chat message" : "Research Assistant message"} (stream)${res.ok ? "" : `: ${res.error}`}`,
+  });
+  return;
 }
 /**
  * Unduh lampiran percakapan (gambar/dokumen buatan AI atau yang diunggah) tanpa
@@ -2046,8 +2092,16 @@ app.post<{
 }>(
   "/api/accounts/:id/ppe/chat/conversations/:conversationId/messages",
   // Batas global 16 KB cuma untuk JSON kecil; lampiran base64 butuh ruang sendiri.
-  { ...USER, bodyLimit: Math.ceil(CHAT_ATTACH_MAX_BYTES / 3) * 4 + 64 * 1024 },
+  AGENT_BODY_LIMIT,
   async (req, reply) => sendAgentMessage(req, reply, "chat"),
+);
+app.post<{
+  Params: { id: string; conversationId: string };
+  Body: AgentMessageRequest["body"];
+}>(
+  "/api/accounts/:id/ppe/chat/conversations/:conversationId/messages/stream",
+  AGENT_BODY_LIMIT,
+  async (req, reply) => streamAgentMessage(req as AgentMessageRequest, reply, "chat"),
 );
 
 app.delete<{ Params: { id: string; conversationId: string } }>(
@@ -2112,8 +2166,16 @@ app.post<{
   };
 }>(
   "/api/accounts/:id/ppe/citation/conversations/:conversationId/messages",
-  { ...USER, bodyLimit: Math.ceil(CHAT_ATTACH_MAX_BYTES / 3) * 4 + 64 * 1024 },
+  AGENT_BODY_LIMIT,
   async (req, reply) => sendAgentMessage(req, reply, "research"),
+);
+app.post<{
+  Params: { id: string; conversationId: string };
+  Body: AgentMessageRequest["body"];
+}>(
+  "/api/accounts/:id/ppe/citation/conversations/:conversationId/messages/stream",
+  AGENT_BODY_LIMIT,
+  async (req, reply) => streamAgentMessage(req as AgentMessageRequest, reply, "research"),
 );
 app.delete<{ Params: { id: string; conversationId: string } }>(
   "/api/accounts/:id/ppe/citation/conversations/:conversationId",

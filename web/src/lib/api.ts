@@ -477,7 +477,67 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   if (res.status === 204) return undefined as T;
   return res.json();
 }
-
+/**
+ * Baca SSE token-per-token dari route /messages/stream. Bila server membalas
+ * JSON biasa (mis. validasi gagal), kembalikan bentuk non-stream agar pemanggil
+ * tidak perlu dua jalur.
+ */
+async function streamAgentMessage(
+  url: string,
+  body: unknown,
+  onDelta: (text: string) => void,
+): Promise<{ reply: string; files?: PpeChatFileDto[] }> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify(body),
+    credentials: "include",
+  });
+  if (!res.ok) {
+    if (res.status === 401) window.dispatchEvent(new Event("unauthorized"));
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error ?? `HTTP ${res.status}`);
+  }
+  if (!(res.headers.get("content-type") ?? "").includes("text/event-stream")) {
+    const data = (await res.json()) as { reply?: string; files?: PpeChatFileDto[]; error?: string };
+    if (data.error) throw new Error(data.error);
+    return { reply: data.reply ?? "", files: data.files };
+  }
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error("Streaming is not supported by this browser.");
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let reply = "";
+  let files: PpeChatFileDto[] | undefined;
+  let failure: string | null = null;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let idx: number;
+    while ((idx = buffer.indexOf("\n\n")) !== -1) {
+      const chunk = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      const dataLine = chunk.split("\n").find((line) => line.startsWith("data: "));
+      if (!dataLine) continue;
+      const payload = dataLine.slice(6);
+      if (payload === "[DONE]") continue;
+      try {
+        const event = JSON.parse(payload) as { delta?: string; done?: boolean; files?: PpeChatFileDto[]; error?: string };
+        if (event.error) failure = event.error;
+        if (event.delta) {
+          reply += event.delta;
+          onDelta(event.delta);
+        }
+        if (event.done && event.files) files = event.files;
+      } catch {
+        // Event terpotong: sisa buffer diproses di iterasi berikutnya.
+      }
+    }
+  }
+  if (failure) throw new Error(failure);
+  return { reply, files };
+}
 export const api = {
   login: (username: string, password: string) =>
     req<MeDto>("/api/login", { method: "POST", body: JSON.stringify({ username, password }) }),
@@ -691,6 +751,24 @@ export const api = {
       `/api/accounts/${accountId}/ppe/chat/conversations/${encodeURIComponent(conversationId)}/messages`,
       { method: "POST", body: JSON.stringify(body) },
     ),
+  ppeChatSendStream: (
+    accountId: string,
+    conversationId: string,
+    body: {
+      content: string;
+      model?: string;
+      webSearch?: boolean;
+      deepResearch?: boolean;
+      thinking?: boolean;
+      files?: { name: string; mimeType: string; base64: string }[];
+    },
+    onDelta: (text: string) => void,
+  ) =>
+    streamAgentMessage(
+      `/api/accounts/${accountId}/ppe/chat/conversations/${encodeURIComponent(conversationId)}/messages/stream`,
+      body,
+      onDelta,
+    ),
   ppeChatDelete: (accountId: string, conversationId: string) =>
     req<{ ok: true }>(`/api/accounts/${accountId}/ppe/chat/conversations/${encodeURIComponent(conversationId)}`, {
       method: "DELETE",
@@ -705,11 +783,28 @@ export const api = {
   ppeCitationSend: (
     accountId: string,
     conversationId: string,
-    body: { content: string; webSearch?: boolean; thinking?: boolean; files?: { name: string; mimeType: string; base64: string }[] },
+    body: { content: string; model?: string; webSearch?: boolean; thinking?: boolean; files?: { name: string; mimeType: string; base64: string }[] },
   ) =>
     req<{ ok: true; reply: string; files?: PpeChatFileDto[] }>(
       `/api/accounts/${accountId}/ppe/citation/conversations/${encodeURIComponent(conversationId)}/messages`,
       { method: "POST", body: JSON.stringify(body) },
+    ),
+  ppeCitationSendStream: (
+    accountId: string,
+    conversationId: string,
+    body: {
+      content: string;
+      model?: string;
+      webSearch?: boolean;
+      thinking?: boolean;
+      files?: { name: string; mimeType: string; base64: string }[];
+    },
+    onDelta: (text: string) => void,
+  ) =>
+    streamAgentMessage(
+      `/api/accounts/${accountId}/ppe/citation/conversations/${encodeURIComponent(conversationId)}/messages/stream`,
+      body,
+      onDelta,
     ),
   /** Lampiran CDN PPE butuh sesi portal, jadi diunduh lewat backend. */
   ppeAttachmentUrl: (accountId: string, url: string, name?: string) =>

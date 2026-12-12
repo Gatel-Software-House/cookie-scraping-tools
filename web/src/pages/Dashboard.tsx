@@ -5,7 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { SearchField } from "@/components/filters";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Archive, Check, CircleCheck, Copy, Download, KeyRound, LayoutGrid, RefreshCw, UserCog, type LucideIcon } from "lucide-react";
+import { AlertTriangle, Archive, Check, CircleCheck, Copy, Download, KeyRound, LayoutGrid, RefreshCw, UserCog, type LucideIcon } from "lucide-react";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Pagination, PAGE_SIZE, pageCountOf } from "@/components/Pagination";
 import { BackupDialog } from "@/components/BackupDialog";
@@ -48,6 +48,7 @@ export function Dashboard({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [refreshingAll, setRefreshingAll] = useState(false);
+  const [retryingFailed, setRetryingFailed] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadedAt, setLoadedAt] = useState<number | null>(null);
@@ -86,6 +87,16 @@ export function Dashboard({
     const soonest = enabled
       .filter((a) => a.status === "valid" && a.expiresAt && a.expiresAt > nowSec())
       .sort((x, y) => x.expiresAt! - y.expiresAt!)[0];
+    // Run terakhir per akun: kalau gagal dalam 24 jam, tampilkan banner retry.
+    const latest = new Map<string, RunDto>();
+    for (const r of runs) {
+      const cur = latest.get(r.account_id);
+      if (!cur || r.at > cur.at) latest.set(r.account_id, r);
+    }
+    const failedAccounts = enabled.filter((a) => {
+      const run = latest.get(a.id);
+      return Boolean(run && !run.ok && run.at >= dayAgo);
+    });
     return {
       total: list.length,
       enabled: enabled.length,
@@ -95,6 +106,8 @@ export function Dashboard({
       soonest,
       runs24: day.length,
       failed24: day.filter((r) => !r.ok).length,
+      failedAccounts,
+      latest,
     };
   }, [accounts, runs]);
 
@@ -133,6 +146,22 @@ export function Dashboard({
     }
   }
 
+  async function retryFailed() {
+    setRetryingFailed(true);
+    try {
+      for (const account of summary.failedAccounts) {
+        try {
+          await api.refreshAccount(account.id);
+        } catch {
+          // Biarkan akun lain tetap dicoba; ringkasan dimuat ulang di akhir.
+        }
+      }
+      toast.success("Retry finished", `${plural(summary.failedAccounts.length, "account")} checked`);
+      await load();
+    } finally {
+      setRetryingFailed(false);
+    }
+  }
   async function refreshAll() {
     setRefreshingAll(true);
     try {
@@ -215,6 +244,27 @@ export function Dashboard({
           <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-2.5 text-sm text-destructive">
             Showing data from {timeAgo(loadedAt)}. {error}
           </p>
+        )}
+        {isAdmin && accounts && summary.failedAccounts.length > 0 && (
+          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+            <AlertTriangle className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <div className="min-w-0 flex-1">
+              <div className="font-medium">
+                Worker failed for {summary.failedAccounts.length} {summary.failedAccounts.length === 1 ? "account" : "accounts"}
+              </div>
+              <div className="truncate text-xs text-muted-foreground">
+                {summary.failedAccounts
+                  .slice(0, 3)
+                  .map((a) => `${a.label}: ${summary.latest.get(a.id)?.message ?? "unknown error"}`)
+                  .join(" · ")}
+                {summary.failedAccounts.length > 3 ? ` · +${summary.failedAccounts.length - 3} more` : ""}
+              </div>
+            </div>
+            <Button size="sm" variant="outline" disabled={retryingFailed} onClick={() => void retryFailed()}>
+              <RefreshCw className={cn("size-3.5", retryingFailed && "animate-spin")} />
+              {retryingFailed ? "Retrying…" : "Retry failed"}
+            </Button>
+          </div>
         )}
 
         {/* KPI: satu strip terbagi, tiap sel memfilter tabel akun di bawah. */}

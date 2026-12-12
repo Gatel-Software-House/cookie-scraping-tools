@@ -1,5 +1,21 @@
-import { useContext, useEffect, useState } from "react";
-import { LayoutDashboard, LayoutGrid, ScrollText, BookOpen, Users, HardDrive, KeyRound, Sparkles, X } from "lucide-react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  ArrowUpRight,
+  BookOpen,
+  HardDrive,
+  KeyRound,
+  LayoutDashboard,
+  LayoutGrid,
+  LogOut,
+  Moon,
+  RefreshCw,
+  ScrollText,
+  Search,
+  Sparkles,
+  Sun,
+  Users,
+  X,
+} from "lucide-react";
 import {
   Sidebar,
   SidebarHeader,
@@ -9,9 +25,12 @@ import {
 } from "@/components/ui/sidebar";
 import { Logo } from "@/components/Logo";
 import { ShellContext } from "@/components/PageHeader";
-import { api } from "@/lib/api";
+import { api, type AccountDto } from "@/lib/api";
 import { MeContext } from "@/lib/me";
+import { useTheme } from "@/lib/theme";
 import { toast } from "@/lib/toast";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 
 const NAV = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, match: (p: string) => p === "/dashboard" || p === "/" || p.startsWith("/accounts/") },
@@ -24,6 +43,167 @@ const NAV = [
   { to: "/tutorial", label: "Tutorial", icon: BookOpen, match: (p: string) => p === "/tutorial" },
 ];
 
+interface PaletteItem {
+  id: string;
+  label: string;
+  hint?: string;
+  icon: React.ComponentType<{ className?: string }>;
+  run: () => void;
+}
+function CommandPalette({
+  open,
+  onOpenChange,
+  navigate,
+  onLogout,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  navigate: (to: string) => void;
+  onLogout: () => void;
+}) {
+  const me = useContext(MeContext);
+  const { resolved, setPref } = useTheme();
+  const [query, setQuery] = useState("");
+  const [accounts, setAccounts] = useState<AccountDto[] | null>(null);
+  const [active, setActive] = useState(0);
+  useEffect(() => {
+    if (!open || me.role !== "admin") return;
+    if (accounts) return;
+    void api.accounts().then(setAccounts).catch(() => setAccounts([]));
+  }, [open, me.role, accounts]);
+  useEffect(() => {
+    if (open) setQuery("");
+  }, [open]);
+  const close = useCallback(() => onOpenChange(false), [onOpenChange]);
+  const items = useMemo<PaletteItem[]>(() => {
+    const pages = NAV.filter((item) => !item.adminOnly || me.role === "admin").map<PaletteItem>((item) => ({
+      id: `page:${item.to}`,
+      label: item.label,
+      hint: "Page",
+      icon: item.icon,
+      run: () => {
+        navigate(item.to);
+        close();
+      },
+    }));
+    const actions: PaletteItem[] = [
+      ...(me.role === "admin"
+        ? [
+            {
+              id: "action:refresh",
+              label: "Refresh all accounts",
+              hint: "Action",
+              icon: RefreshCw,
+              run: () => {
+                close();
+                void api
+                  .refreshAll()
+                  .then(({ results }) => {
+                    const failed = results.filter((r) => !r.ok).length;
+                    if (failed) toast.error("Refresh finished with errors", `${failed} of ${results.length} failed.`);
+                    else toast.success("All accounts refreshed", `${results.length} accounts`);
+                  })
+                  .catch((e: Error) => toast.error("Could not refresh accounts", e.message));
+              },
+            },
+          ]
+        : []),
+      {
+        id: "action:theme",
+        label: resolved === "dark" ? "Switch to light theme" : "Switch to dark theme",
+        hint: "Action",
+        icon: resolved === "dark" ? Sun : Moon,
+        run: () => {
+          setPref(resolved === "dark" ? "light" : "dark");
+          close();
+        },
+      },
+      {
+        id: "action:logout",
+        label: "Sign out",
+        hint: "Action",
+        icon: LogOut,
+        run: () => {
+          close();
+          onLogout();
+        },
+      },
+    ];
+    const accountItems: PaletteItem[] =
+      me.role === "admin" && accounts
+        ? accounts.map((a) => ({
+            id: `account:${a.id}`,
+            label: a.label,
+            hint: a.email,
+            icon: KeyRound,
+            run: () => {
+              navigate("/accounts");
+              close();
+            },
+          }))
+        : [];
+    const all = [...pages, ...actions, ...accountItems];
+    const q = query.trim().toLowerCase();
+    return q ? all.filter((it) => `${it.label} ${it.hint ?? ""}`.toLowerCase().includes(q)) : all;
+  }, [me.role, accounts, navigate, close, query, resolved, setPref, onLogout]);
+  useEffect(() => {
+    setActive(0);
+  }, [query, open]);
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-lg gap-0 overflow-hidden p-0" showCloseButton={false}>
+        <DialogTitle className="sr-only">Command palette</DialogTitle>
+        <div className="flex items-center gap-2 border-b border-border/70 px-3 py-2.5">
+          <Search className="size-4 shrink-0 text-muted-foreground" />
+          <Input
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setActive((i) => (items.length ? (i + 1) % items.length : 0));
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setActive((i) => (items.length ? (i - 1 + items.length) % items.length : 0));
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                items[active]?.run();
+              }
+            }}
+            placeholder="Search pages, accounts, actions…"
+            aria-label="Command palette search"
+            className="h-7 border-0 bg-transparent px-0 text-sm shadow-none focus-visible:ring-0"
+          />
+          <kbd className="rounded border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">Esc</kbd>
+        </div>
+        <ul className="max-h-80 overflow-y-auto p-1.5">
+          {items.length === 0 ? (
+            <li className="px-3 py-6 text-center text-sm text-muted-foreground">No matches.</li>
+          ) : (
+            items.map((item, idx) => (
+              <li key={item.id}>
+                <button
+                  type="button"
+                  onMouseEnter={() => setActive(idx)}
+                  onClick={item.run}
+                  className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition ${
+                    idx === active ? "bg-muted text-foreground" : "text-muted-foreground"
+                  }`}
+                >
+                  <item.icon className="size-4 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                  {item.hint && <span className="max-w-40 truncate text-[11px] text-muted-foreground">{item.hint}</span>}
+                  <ArrowUpRight className="size-3.5 shrink-0 opacity-50" />
+                </button>
+              </li>
+            ))
+          )}
+        </ul>
+      </DialogContent>
+    </Dialog>
+  );
+}
 function SidebarContent({ path, navigate }: { path: string; navigate: (to: string) => void }) {
   const me = useContext(MeContext);
   return (
@@ -76,6 +256,17 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // Drawer mobile: tutup dengan Escape, dan tutup sendiri kalau layar dilebarkan
   // melewati breakpoint lg (sidebar tetap tampil, drawer jadi tak berguna).
@@ -140,6 +331,7 @@ export function AppShell({
           </div>
         </ShellContext.Provider>
       </div>
+      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} navigate={navigate} onLogout={() => void handleLogout()} />
     </div>
   );
 }

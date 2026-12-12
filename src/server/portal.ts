@@ -45,8 +45,61 @@ function runPython<T>(script: string, input: unknown, timeoutMs = 45_000): Promi
   });
 }
 
-// ---------- portal_client.py: login & status langganan premiumportal.id ----------
+/**
+ * Sama seperti runPython, tapi meneruskan setiap baris JSON yang dicetak skrip
+ * (NDJSON) ke `onEvent` supaya balasan AI bisa di-stream ke browser.
+ */
+export function runPythonLines<T>(
+  script: string,
+  input: unknown,
+  onEvent: (event: T) => void,
+  timeoutMs = 180_000,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  return new Promise((resolve) => {
+    const proc = spawn(PYTHON, [join(SCRIPTS_DIR, script)], { stdio: ["pipe", "pipe", "pipe"] });
+    let buffer = "";
+    let stderr = "";
+    let error: string | null = null;
+    const timer = setTimeout(() => {
+      proc.kill("SIGKILL");
+      resolve({ ok: false, error: `Timed out waiting for ${script} (${timeoutMs / 1000}s)` });
+    }, timeoutMs);
+    const flushLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      try {
+        const event = JSON.parse(trimmed) as T & { error?: string };
+        if (typeof event.error === "string") error = event.error;
+        onEvent(event);
+      } catch {
+        // Baris parsial/rusak: abaikan; stream tetap jalan.
+      }
+    };
+    proc.stdout.on("data", (d: Buffer) => {
+      buffer += d.toString("utf8");
+      let idx: number;
+      while ((idx = buffer.indexOf("\n")) !== -1) {
+        flushLine(buffer.slice(0, idx));
+        buffer = buffer.slice(idx + 1);
+      }
+    });
+    proc.stderr.on("data", (d) => (stderr += d));
+    proc.on("error", (e) => {
+      clearTimeout(timer);
+      resolve({ ok: false, error: `Failed to run Python (${PYTHON}): ${e.message}. Make sure Python 3 + curl_cffi are installed.` });
+    });
+    proc.on("close", () => {
+      clearTimeout(timer);
+      flushLine(buffer);
+      if (error) resolve({ ok: false, error });
+      else resolve({ ok: true });
+    });
+    proc.stdin.write(JSON.stringify(input));
+    proc.stdin.end();
+  });
+}
 
+// ---------- portal_client.py: login & status langganan premiumportal.id ----------
 interface ClientOk {
   ok: true;
   accessToken: string;

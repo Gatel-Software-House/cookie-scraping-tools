@@ -176,6 +176,20 @@ describe("PPE Tools Workspace (User & Admin access)", () => {
       body: JSON.stringify({ content: "hi" }),
     });
     assert.equal(badConv.status, 400, "unsafe conversation id must be rejected");
+
+    const streamUrl = `${baseUrl}/api/accounts/${accountId}/ppe/citation/conversations/conv-1/messages/stream`;
+    const streamEmpty = await fetch(streamUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: userCookie },
+      body: JSON.stringify({ content: "   " }),
+    });
+    assert.equal(streamEmpty.status, 400, "stream route must validate messages");
+    const streamAnon = await fetch(streamUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "hi" }),
+    });
+    assert.equal(streamAnon.status, 401, "stream route must require a session");
   });
   it("proxies only PPE CDN attachments", async () => {
     const foreign = await fetch(`${baseUrl}/api/accounts/${accountId}/ppe/attachment?url=${encodeURIComponent("https://evil.example.com/a.png")}`, {
@@ -213,6 +227,9 @@ assert pc._parse_chat_sse(sse) == "Hello world"
 flight = '0:"Hello "\\n\\n2:{"tool":"x"}\\n\\n0:"world"\\n'
 assert pc._parse_agent_stream(flight)[0] == "Hello world", pc._parse_agent_stream(flight)
 assert pc._parse_agent_stream(sse)[0] == "Hello world"
+assert pc._agent_line('data: {"delta":"Hi"}')[0] == "Hi"
+assert pc._agent_line('0:"chunk"')[0] == "chunk"
+assert hasattr(pc, "run_ppe_chat_send")
 print("OK")
         `.trim(),
       ],
