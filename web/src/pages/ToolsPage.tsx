@@ -799,17 +799,16 @@ interface PendingFile {
   base64: string;
   preview: string | null;
 }
-const readAsBase64 = (file: File) => {
-  const { promise, resolve, reject } = Promise.withResolvers<string>();
-  const reader = new FileReader();
-  reader.onload = () => {
-    const result = String(reader.result ?? "");
-    resolve(result.slice(result.indexOf(",") + 1));
-  };
-  reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
-  reader.readAsDataURL(file);
-  return promise;
-};
+const readAsBase64 = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      resolve(result.slice(result.indexOf(",") + 1));
+    };
+    reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
+    reader.readAsDataURL(file);
+  });
 /** Kumpulkan lampiran satu pesan dari tiga bentuk payload portal. */
 function filesOf(m: PpeChatMessageDto) {
   const named = [...(m.files ?? []), ...(m.generatedFiles ?? [])];
@@ -1210,7 +1209,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
                     <div className="min-w-0 max-w-36">
                       <div className="truncate text-xs font-medium">{f.name}</div>
                       <div className="text-[10px] tabular-nums text-muted-foreground">
-                        {(f.size / 1024).toFixed(0)} KB
+                        {f.size < 1024 ? `${f.size} B` : `${(f.size / 1024).toFixed(0)} KB`}
                       </div>
                     </div>
                     <button
