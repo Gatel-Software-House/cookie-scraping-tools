@@ -337,7 +337,8 @@ export interface AccessLogDto {
     | "turnitin-check"
     | "cdn-upload"
     | "cdn-delete"
-    | "downloader-request";
+    | "downloader-request"
+    | "ppe-tool";
   ok: number;
   ip: string;
   user_agent: string | null;
@@ -349,6 +350,83 @@ export interface AccessLogDto {
   item_name: string | null;
   cookie_count: number | null;
   message: string | null;
+}
+
+export interface PpeApiKeyDto {
+  publicId: string;
+  label: string;
+  key: string;
+  createdAt?: string | null;
+  rules?: { isUnlimit?: boolean; limitTime?: string | null };
+}
+
+export interface PpeLanguageDto {
+  name: string;
+  slug: string;
+  icon?: string | null;
+}
+
+export interface PpeTranslationResultDto {
+  id?: string;
+  languageFrom?: string;
+  languageFromName?: string;
+  languageTo?: string;
+  languageToName?: string;
+  textFrom?: string;
+  textTo?: string;
+}
+
+export interface PpeGrammarSuggestionDto {
+  id: string;
+  category?: string;
+  original?: string;
+  replacement?: string;
+  explanation?: string;
+}
+
+export interface PpeGrammarResultDto {
+  status?: string;
+  writing_quality?: number;
+  scores?: { grammar?: number; fluency?: number; clarity?: number; engagement?: number };
+  suggestions?: PpeGrammarSuggestionDto[];
+  correctedText?: string;
+}
+
+export interface PpeParaphraseResultDto {
+  status?: string;
+  mode?: string;
+  language?: string;
+  originalText?: string;
+  results?: { mode: string; text: string }[];
+}
+
+export interface PpeChatHistoryItemDto {
+  id: string;
+  title?: string;
+  toolType?: string;
+  resultId?: string;
+  createdAt?: string;
+}
+
+export interface PpeChatMessageDto {
+  id?: string;
+  role: string;
+  content: string;
+  createdAt?: string;
+}
+
+export interface PpePresentationProjectDto {
+  id: string;
+  title?: string;
+  updatedAt?: string;
+  createdAt?: string;
+  slideCount?: number;
+}
+
+export interface PpePresentationLimitsDto {
+  projects?: { unlimited?: boolean; usage?: number; limit?: number; remaining?: number };
+  slidesPerDeck?: { unlimited?: boolean; limit?: number };
+  aiUsage?: { unlimited?: boolean };
 }
 
 export interface AccessLogPageDto {
@@ -519,6 +597,103 @@ export const api = {
   },
   cdnDelete: (accountId: string, fileId: string, source: "storage" | "upload") =>
     req<CdnDeleteDto>(`/api/accounts/${accountId}/cdn/files/${encodeURIComponent(fileId)}?source=${source}`, {
+      method: "DELETE",
+    }),
+  // PPE Tools Workspace
+  ppeGatewayKeys: (accountId: string) =>
+    req<{ ok: true; items: PpeApiKeyDto[] }>(`/api/accounts/${accountId}/ppe/gateway/keys`),
+  ppeGatewayCreateKey: (accountId: string, body: { label: string; isUnlimit: boolean; limitTime?: string }) =>
+    req<{ ok: true; apiKey: PpeApiKeyDto }>(`/api/accounts/${accountId}/ppe/gateway/keys`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  ppeGatewayDeleteKey: (accountId: string, keyId: string) =>
+    req<{ ok: true }>(`/api/accounts/${accountId}/ppe/gateway/keys/${encodeURIComponent(keyId)}`, {
+      method: "DELETE",
+    }),
+  ppeGatewaySummary: (accountId: string) =>
+    req<{ ok: true; summary: Record<string, unknown> | null }>(`/api/accounts/${accountId}/ppe/gateway/summary`),
+  ppeGatewayLogs: (accountId: string) =>
+    req<{ ok: true; items: Record<string, unknown>[] }>(`/api/accounts/${accountId}/ppe/gateway/logs`),
+  ppeTranslateLanguages: (accountId: string) =>
+    req<{ ok: true; languages: { populars?: PpeLanguageDto[]; all?: PpeLanguageDto[]; languages?: PpeLanguageDto[] } }>(
+      `/api/accounts/${accountId}/ppe/translate/languages`,
+    ),
+  ppeTranslateText: (accountId: string, body: { text: string; sourceLang: string; targetLang: string }) =>
+    req<{ ok: true; translation: PpeTranslationResultDto }>(`/api/accounts/${accountId}/ppe/translate/text`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  ppeTranslateHistory: (accountId: string) =>
+    req<{ ok: true; items: Record<string, unknown>[] }>(`/api/accounts/${accountId}/ppe/translate/history`),
+  ppeTranslateDelete: (accountId: string, historyId: string) =>
+    req<{ ok: true }>(`/api/accounts/${accountId}/ppe/translate/history/${encodeURIComponent(historyId)}`, {
+      method: "DELETE",
+    }),
+  ppeGrammarCheck: (accountId: string, text: string) =>
+    req<{ ok: true; jobId: string }>(`/api/accounts/${accountId}/ppe/grammar/check`, {
+      method: "POST",
+      body: JSON.stringify({ text, model: "standard" }),
+    }),
+  ppeGrammarStatus: (accountId: string, jobId: string) =>
+    req<{ ok: true; result: PpeGrammarResultDto | null }>(`/api/accounts/${accountId}/ppe/grammar/status/${encodeURIComponent(jobId)}`),
+  ppeParaphrase: (accountId: string, body: { text: string; mode: string; language: string }) =>
+    req<{ ok: true; jobId: string | null; cached?: boolean; result?: { text?: string } | null }>(
+      `/api/accounts/${accountId}/ppe/paraphrase`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  ppeParaphraseStatus: (accountId: string, jobId: string) =>
+    req<{ ok: true; result: PpeParaphraseResultDto | null }>(`/api/accounts/${accountId}/ppe/paraphrase/status/${encodeURIComponent(jobId)}`),
+  ppeChatHistory: (accountId: string) =>
+    req<{ ok: true; items: PpeChatHistoryItemDto[] }>(`/api/accounts/${accountId}/ppe/chat/history`),
+  ppeChatCreate: (accountId: string, title = "New Chat") =>
+    req<{ ok: true; conversation: { id?: string; conversationId?: string; resultId?: string } }>(
+      `/api/accounts/${accountId}/ppe/chat/conversations`,
+      { method: "POST", body: JSON.stringify({ title, model: "auto" }) },
+    ),
+  ppeChatMessages: (accountId: string, conversationId: string) =>
+    req<{ ok: true; messages: PpeChatMessageDto[] }>(
+      `/api/accounts/${accountId}/ppe/chat/conversations/${encodeURIComponent(conversationId)}/messages`,
+    ),
+  ppeChatSend: (
+    accountId: string,
+    conversationId: string,
+    body: { content: string; model?: string; webSearch?: boolean; deepResearch?: boolean; thinking?: boolean },
+  ) =>
+    req<{ ok: true; reply: string }>(
+      `/api/accounts/${accountId}/ppe/chat/conversations/${encodeURIComponent(conversationId)}/messages`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  ppeChatDelete: (accountId: string, conversationId: string) =>
+    req<{ ok: true }>(`/api/accounts/${accountId}/ppe/chat/conversations/${encodeURIComponent(conversationId)}`, {
+      method: "DELETE",
+    }),
+  ppeCitationList: (accountId: string) =>
+    req<{ ok: true; items: PpeChatHistoryItemDto[] }>(`/api/accounts/${accountId}/ppe/citation/conversations`),
+  ppeCitationCreate: (accountId: string, title = "Research Session") =>
+    req<{ ok: true; conversation: { id?: string; conversationId?: string } }>(
+      `/api/accounts/${accountId}/ppe/citation/conversations`,
+      { method: "POST", body: JSON.stringify({ title }) },
+    ),
+  ppeCitationMessages: (accountId: string, conversationId: string) =>
+    req<{ ok: true; messages: PpeChatMessageDto[] }>(
+      `/api/accounts/${accountId}/ppe/citation/conversations/${encodeURIComponent(conversationId)}/messages`,
+    ),
+  ppeCitationDelete: (accountId: string, conversationId: string) =>
+    req<{ ok: true }>(`/api/accounts/${accountId}/ppe/citation/conversations/${encodeURIComponent(conversationId)}`, {
+      method: "DELETE",
+    }),
+  ppePresentationList: (accountId: string) =>
+    req<{ ok: true; items: PpePresentationProjectDto[] }>(`/api/accounts/${accountId}/ppe/presentation/projects`),
+  ppePresentationLimits: (accountId: string) =>
+    req<{ ok: true; limits: PpePresentationLimitsDto | null }>(`/api/accounts/${accountId}/ppe/presentation/limits`),
+  ppePresentationCreate: (accountId: string, title = "Untitled Presentation") =>
+    req<{ ok: true; project: PpePresentationProjectDto }>(`/api/accounts/${accountId}/ppe/presentation/projects`, {
+      method: "POST",
+      body: JSON.stringify({ title }),
+    }),
+  ppePresentationDelete: (accountId: string, projectId: string) =>
+    req<{ ok: true }>(`/api/accounts/${accountId}/ppe/presentation/projects/${encodeURIComponent(projectId)}`, {
       method: "DELETE",
     }),
   refreshAccount: (accountId: string) =>

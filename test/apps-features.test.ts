@@ -380,13 +380,15 @@ describe("Apps search and per-app export", () => {
     assert.ok(afterJob.job);
     assert.equal(afterJob.job.id, started.job.id);
 
-    // Wait briefly for the background job to exit cleanly after cancel.
-    for (let i = 0; i < 20; i++) {
+    // Wait for the background job to reach a terminal state after cancel. A job
+    // inside a provider call only observes the cancel flag after that call
+    // returns, so this can take a few seconds.
+    for (let i = 0; i < 200; i++) {
       const s = (await (
         await fetch(`${baseUrl}/api/accounts/${activeAccId}/fetch-job`, { headers: { Cookie: userCookie } })
       ).json()) as { job: { status: string } | null };
-      if (s.job?.status !== "running") break;
-      await new Promise((r) => setTimeout(r, 50));
+      if (!s.job || s.job.status !== "running") break;
+      await new Promise((r) => setTimeout(r, 150));
     }
 
     // app-netflix has nf-1 already saved and nf-2 hidden in live: refresh=false rejects, refresh=true starts.

@@ -82,6 +82,7 @@ import {
   fetchSimilarityAllLive,
   fetchSimilarityProgressLive,
   fetchSimilarityStatusLive,
+  runPpeToolLive,
   submitSimilarityCheckLive,
   uploadCdnAssetLive,
 } from "./portal.js";
@@ -1668,6 +1669,405 @@ await app.register(async (scoped) => {
     },
   );
 });
+
+// ---------- PPE Tools Workspace (ppe.premiumportal.id) ----------
+
+const SAFE_PPE_ID = /^[A-Za-z0-9_-]{1,120}$/;
+
+async function callPpeTool(
+  req: FastifyRequest,
+  reply: FastifyReply,
+  accountId: string,
+  mode: string,
+  payload: Record<string, unknown> = {},
+  opts?: { logLabel?: string; timeoutMs?: number },
+) {
+  if (!getAccount(accountId)) {
+    reply.code(404);
+    return { error: "Account not found" };
+  }
+  const accessToken = await portalAccessToken(accountId);
+  if (!accessToken) {
+    reply.code(409);
+    return { error: "No valid login session for this account yet. Wait for the worker to sign in." };
+  }
+  const res = await retryOnAuthError(accountId, accessToken, (t) =>
+    runPpeToolLive<Record<string, unknown>>(mode, t, payload, opts?.timeoutMs ?? 60_000),
+  );
+  if (!res.ok) {
+    if (opts?.logLabel) logAccess(req, "ppe-tool", { ok: false, accountId, message: `${opts.logLabel}: ${res.error}` });
+    reply.code(502);
+    return { error: res.error };
+  }
+  if (opts?.logLabel) logAccess(req, "ppe-tool", { ok: true, accountId, message: opts.logLabel });
+  return res;
+}
+
+// 1. Coding Portal (AI Gateway)
+app.get<{ Params: { id: string }; Querystring: { page?: string; limit?: string } }>(
+  "/api/accounts/:id/ppe/gateway/keys",
+  USER,
+  async (req, reply) => {
+    const page = Math.max(1, readInt(req.query.page, 1) ?? 1);
+    const limit = Math.min(50, Math.max(1, readInt(req.query.limit, 20) ?? 20));
+    return callPpeTool(req, reply, req.params.id, "ppe-gateway-keys", { page, limit });
+  },
+);
+
+app.post<{ Params: { id: string }; Body: { label?: string; isUnlimit?: boolean; limitTime?: string } }>(
+  "/api/accounts/:id/ppe/gateway/keys",
+  USER,
+  async (req, reply) => {
+    const label = (req.body?.label ?? "").trim();
+    if (!label || label.length > 80) {
+      reply.code(400);
+      return { error: "Label is required (max 80 chars)." };
+    }
+    const isUnlimit = Boolean(req.body?.isUnlimit);
+    const allowedLimits = new Set(["1 day", "1 week", "1 month", "1 year"]);
+    const limitTime = allowedLimits.has(req.body?.limitTime ?? "") ? req.body!.limitTime! : "1 month";
+    return callPpeTool(
+      req,
+      reply,
+      req.params.id,
+      "ppe-gateway-create-key",
+      { label, isUnlimit, limitTime },
+      { logLabel: `Coding Portal create key (${label})` },
+    );
+  },
+);
+
+app.delete<{ Params: { id: string; keyId: string } }>(
+  "/api/accounts/:id/ppe/gateway/keys/:keyId",
+  USER,
+  async (req, reply) => {
+    if (!SAFE_PPE_ID.test(req.params.keyId)) {
+      reply.code(400);
+      return { error: "Invalid key id" };
+    }
+    return callPpeTool(
+      req,
+      reply,
+      req.params.id,
+      "ppe-gateway-delete-key",
+      { publicId: req.params.keyId },
+      { logLabel: `Coding Portal delete key (${req.params.keyId})` },
+    );
+  },
+);
+
+app.get<{ Params: { id: string } }>("/api/accounts/:id/ppe/gateway/summary", USER, async (req, reply) => {
+  return callPpeTool(req, reply, req.params.id, "ppe-gateway-summary");
+});
+
+app.get<{ Params: { id: string }; Querystring: { page?: string; limit?: string } }>(
+  "/api/accounts/:id/ppe/gateway/logs",
+  USER,
+  async (req, reply) => {
+    const page = Math.max(1, readInt(req.query.page, 1) ?? 1);
+    const limit = Math.min(50, Math.max(1, readInt(req.query.limit, 20) ?? 20));
+    return callPpeTool(req, reply, req.params.id, "ppe-gateway-logs", { page, limit });
+  },
+);
+
+// 2. Translation Workspace
+app.get<{ Params: { id: string } }>("/api/accounts/:id/ppe/translate/languages", USER, async (req, reply) => {
+  return callPpeTool(req, reply, req.params.id, "ppe-translate-languages");
+});
+
+app.post<{ Params: { id: string }; Body: { text?: string; sourceLang?: string; targetLang?: string } }>(
+  "/api/accounts/:id/ppe/translate/text",
+  USER,
+  async (req, reply) => {
+    const text = (req.body?.text ?? "").trim();
+    if (!text || text.length > 20_000) {
+      reply.code(400);
+      return { error: "Text is required (max 20,000 chars)." };
+    }
+    const sourceLang = (req.body?.sourceLang ?? "auto").trim() || "auto";
+    const targetLang = (req.body?.targetLang ?? "en").trim() || "en";
+    return callPpeTool(
+      req,
+      reply,
+      req.params.id,
+      "ppe-translate-text",
+      { text, sourceLang, targetLang },
+      { logLabel: `Translate (${sourceLang} -> ${targetLang})` },
+    );
+  },
+);
+
+app.get<{ Params: { id: string }; Querystring: { page?: string; limit?: string } }>(
+  "/api/accounts/:id/ppe/translate/history",
+  USER,
+  async (req, reply) => {
+    const page = Math.max(1, readInt(req.query.page, 1) ?? 1);
+    const limit = Math.min(50, Math.max(1, readInt(req.query.limit, 15) ?? 15));
+    return callPpeTool(req, reply, req.params.id, "ppe-translate-history", { page, limit });
+  },
+);
+
+app.delete<{ Params: { id: string; historyId: string } }>(
+  "/api/accounts/:id/ppe/translate/history/:historyId",
+  USER,
+  async (req, reply) => {
+    if (!SAFE_PPE_ID.test(req.params.historyId)) {
+      reply.code(400);
+      return { error: "Invalid history id" };
+    }
+    return callPpeTool(req, reply, req.params.id, "ppe-translate-delete", { id: req.params.historyId });
+  },
+);
+
+// 3. Grammar Checker
+app.post<{ Params: { id: string }; Body: { text?: string; model?: string } }>(
+  "/api/accounts/:id/ppe/grammar/check",
+  USER,
+  async (req, reply) => {
+    const text = (req.body?.text ?? "").trim();
+    if (!text || text.length > 30_000) {
+      reply.code(400);
+      return { error: "Text is required (max 30,000 chars)." };
+    }
+    const model = (req.body?.model ?? "standard").trim() || "standard";
+    return callPpeTool(
+      req,
+      reply,
+      req.params.id,
+      "ppe-grammar-submit",
+      { text, model },
+      { logLabel: "Grammar Checker" },
+    );
+  },
+);
+
+app.get<{ Params: { id: string; jobId: string } }>(
+  "/api/accounts/:id/ppe/grammar/status/:jobId",
+  USER,
+  async (req, reply) => {
+    if (!SAFE_PPE_ID.test(req.params.jobId)) {
+      reply.code(400);
+      return { error: "Invalid job id" };
+    }
+    return callPpeTool(req, reply, req.params.id, "ppe-grammar-status", { jobId: req.params.jobId });
+  },
+);
+
+// 4. Paraphraser
+const PARAPHRASE_MODES = new Set(["standar", "akademik", "formal", "kasual", "sederhana"]);
+app.post<{ Params: { id: string }; Body: { text?: string; mode?: string; language?: string } }>(
+  "/api/accounts/:id/ppe/paraphrase",
+  USER,
+  async (req, reply) => {
+    const text = (req.body?.text ?? "").trim();
+    if (!text || text.length > 30_000) {
+      reply.code(400);
+      return { error: "Text is required (max 30,000 chars)." };
+    }
+    const paraphraseMode = PARAPHRASE_MODES.has(req.body?.mode ?? "") ? req.body!.mode! : "standar";
+    const language = req.body?.language === "en" ? "en" : "id";
+    return callPpeTool(
+      req,
+      reply,
+      req.params.id,
+      "ppe-paraphrase-submit",
+      { text, paraphraseMode, language },
+      { logLabel: `Paraphraser (${paraphraseMode}, ${language})` },
+    );
+  },
+);
+
+app.get<{ Params: { id: string; jobId: string } }>(
+  "/api/accounts/:id/ppe/paraphrase/status/:jobId",
+  USER,
+  async (req, reply) => {
+    if (!SAFE_PPE_ID.test(req.params.jobId)) {
+      reply.code(400);
+      return { error: "Invalid job id" };
+    }
+    return callPpeTool(req, reply, req.params.id, "ppe-paraphrase-status", { jobId: req.params.jobId });
+  },
+);
+
+// 5. AI Chat Assistant
+app.get<{ Params: { id: string }; Querystring: { page?: string; limit?: string } }>(
+  "/api/accounts/:id/ppe/chat/history",
+  USER,
+  async (req, reply) => {
+    const page = Math.max(1, readInt(req.query.page, 1) ?? 1);
+    const limit = Math.min(50, Math.max(1, readInt(req.query.limit, 20) ?? 20));
+    return callPpeTool(req, reply, req.params.id, "ppe-chat-history", { page, limit });
+  },
+);
+
+app.post<{ Params: { id: string }; Body: { title?: string; model?: string } }>(
+  "/api/accounts/:id/ppe/chat/conversations",
+  USER,
+  async (req, reply) => {
+    const title = (req.body?.title ?? "New Chat").trim().slice(0, 120) || "New Chat";
+    const model = (req.body?.model ?? "auto").trim() || "auto";
+    return callPpeTool(
+      req,
+      reply,
+      req.params.id,
+      "ppe-chat-create",
+      { title, model },
+      { logLabel: `AI Chat new session (${title})` },
+    );
+  },
+);
+
+app.get<{ Params: { id: string; conversationId: string } }>(
+  "/api/accounts/:id/ppe/chat/conversations/:conversationId/messages",
+  USER,
+  async (req, reply) => {
+    if (!SAFE_PPE_ID.test(req.params.conversationId)) {
+      reply.code(400);
+      return { error: "Invalid conversation id" };
+    }
+    return callPpeTool(req, reply, req.params.id, "ppe-chat-messages", { conversationId: req.params.conversationId });
+  },
+);
+
+app.post<{
+  Params: { id: string; conversationId: string };
+  Body: { content?: string; model?: string; webSearch?: boolean; deepResearch?: boolean; thinking?: boolean };
+}>(
+  "/api/accounts/:id/ppe/chat/conversations/:conversationId/messages",
+  USER,
+  async (req, reply) => {
+    if (!SAFE_PPE_ID.test(req.params.conversationId)) {
+      reply.code(400);
+      return { error: "Invalid conversation id" };
+    }
+    const content = (req.body?.content ?? "").trim();
+    if (!content || content.length > 30_000) {
+      reply.code(400);
+      return { error: "Message content is required." };
+    }
+    return callPpeTool(
+      req,
+      reply,
+      req.params.id,
+      "ppe-chat-send",
+      {
+        conversationId: req.params.conversationId,
+        content,
+        model: (req.body?.model ?? "auto").trim() || "auto",
+        webSearch: Boolean(req.body?.webSearch),
+        deepResearch: Boolean(req.body?.deepResearch),
+        thinking: Boolean(req.body?.thinking),
+      },
+      { logLabel: "AI Chat message", timeoutMs: 120_000 },
+    );
+  },
+);
+
+app.delete<{ Params: { id: string; conversationId: string } }>(
+  "/api/accounts/:id/ppe/chat/conversations/:conversationId",
+  USER,
+  async (req, reply) => {
+    if (!SAFE_PPE_ID.test(req.params.conversationId)) {
+      reply.code(400);
+      return { error: "Invalid conversation id" };
+    }
+    return callPpeTool(req, reply, req.params.id, "ppe-chat-delete", { conversationId: req.params.conversationId });
+  },
+);
+
+// 6. Research Assistant (Citation Chat)
+app.get<{ Params: { id: string }; Querystring: { page?: string; limit?: string } }>(
+  "/api/accounts/:id/ppe/citation/conversations",
+  USER,
+  async (req, reply) => {
+    const page = Math.max(1, readInt(req.query.page, 1) ?? 1);
+    const limit = Math.min(50, Math.max(1, readInt(req.query.limit, 20) ?? 20));
+    return callPpeTool(req, reply, req.params.id, "ppe-citation-list", { page, limit });
+  },
+);
+
+app.post<{ Params: { id: string }; Body: { title?: string } }>(
+  "/api/accounts/:id/ppe/citation/conversations",
+  USER,
+  async (req, reply) => {
+    const title = (req.body?.title ?? "Research Session").trim().slice(0, 120) || "Research Session";
+    return callPpeTool(
+      req,
+      reply,
+      req.params.id,
+      "ppe-citation-create",
+      { title },
+      { logLabel: `Research Assistant new session (${title})` },
+    );
+  },
+);
+
+app.get<{ Params: { id: string; conversationId: string } }>(
+  "/api/accounts/:id/ppe/citation/conversations/:conversationId/messages",
+  USER,
+  async (req, reply) => {
+    if (!SAFE_PPE_ID.test(req.params.conversationId)) {
+      reply.code(400);
+      return { error: "Invalid conversation id" };
+    }
+    return callPpeTool(req, reply, req.params.id, "ppe-citation-messages", { conversationId: req.params.conversationId });
+  },
+);
+
+app.delete<{ Params: { id: string; conversationId: string } }>(
+  "/api/accounts/:id/ppe/citation/conversations/:conversationId",
+  USER,
+  async (req, reply) => {
+    if (!SAFE_PPE_ID.test(req.params.conversationId)) {
+      reply.code(400);
+      return { error: "Invalid conversation id" };
+    }
+    return callPpeTool(req, reply, req.params.id, "ppe-citation-delete", { conversationId: req.params.conversationId });
+  },
+);
+
+// 7. Presentation Maker
+app.get<{ Params: { id: string }; Querystring: { page?: string; limit?: string } }>(
+  "/api/accounts/:id/ppe/presentation/projects",
+  USER,
+  async (req, reply) => {
+    const page = Math.max(1, readInt(req.query.page, 1) ?? 1);
+    const limit = Math.min(50, Math.max(1, readInt(req.query.limit, 20) ?? 20));
+    return callPpeTool(req, reply, req.params.id, "ppe-presentation-list", { page, limit });
+  },
+);
+
+app.get<{ Params: { id: string } }>("/api/accounts/:id/ppe/presentation/limits", USER, async (req, reply) => {
+  return callPpeTool(req, reply, req.params.id, "ppe-presentation-limits");
+});
+
+app.post<{ Params: { id: string }; Body: { title?: string } }>(
+  "/api/accounts/:id/ppe/presentation/projects",
+  USER,
+  async (req, reply) => {
+    const title = (req.body?.title ?? "Untitled Presentation").trim().slice(0, 120) || "Untitled Presentation";
+    return callPpeTool(
+      req,
+      reply,
+      req.params.id,
+      "ppe-presentation-create",
+      { title },
+      { logLabel: `Presentation Maker create (${title})` },
+    );
+  },
+);
+
+app.delete<{ Params: { id: string; projectId: string } }>(
+  "/api/accounts/:id/ppe/presentation/projects/:projectId",
+  USER,
+  async (req, reply) => {
+    if (!SAFE_PPE_ID.test(req.params.projectId)) {
+      reply.code(400);
+      return { error: "Invalid project id" };
+    }
+    return callPpeTool(req, reply, req.params.id, "ppe-presentation-delete", { id: req.params.projectId });
+  },
+);
 
 /** Export format Cookie-Editor JSON untuk 1 item/app tujuan, siap import ke ekstensi. */
 app.get<{ Params: { id: string; itemId: string } }>("/api/accounts/:id/items/:itemId/cookies.json", USER, async (req, reply) => {

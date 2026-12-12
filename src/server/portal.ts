@@ -447,4 +447,16 @@ export interface CdnDeleteResult {
 export function deleteCdnFileLive(accessToken: string, id: string, source: "storage" | "upload") {
   return runPython<CdnDeleteResult>("portal_client.py", { mode: "cdn-delete", accessToken, id, source });
 }
+
+// ---------- PPE Tools Workspace (ppe.premiumportal.id) ----------
+
+export function runPpeToolLive<T extends Record<string, unknown>>(
+  mode: string,
+  accessToken: string,
+  payload: Record<string, unknown> = {},
+  timeoutMs = 60_000,
+) {
+  return runPython<{ ok: true } & T>("portal_client.py", { mode, accessToken, ...payload }, timeoutMs);
+}
+
 export type { ListAppsResult, GetCookiesResult, GetCredsResult };

@@ -96,6 +96,7 @@ from urllib.parse import parse_qs, quote, urlparse
 from curl_cffi import requests
 BASE = "https://premiumportal.id"
 PPE_BASE = "https://ppe.premiumportal.id"
+PPE_API = "https://api-ppe.premiumportal.id/api"
 PPE_CDN = "https://cdn-ppe.premiumportal.id/be"
 PP_CDN = "https://cdn.premiumportal.id/be"
 UA_IMPERSONATE = "chrome120"
@@ -1402,6 +1403,406 @@ def run_cdn_delete(req: dict):
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
 
+# ---------- PPE Tools Workspace (ppe.premiumportal.id) ----------
+
+
+def _ppe_action(access_token: str, path: str, action_name: str, args: list, fallback: str) -> tuple[dict | None, str | None]:
+    session = _ppe_session(access_token)
+    actions, page_res = find_actions_on(session, PPE_BASE, path, [action_name])
+    if _is_auth_redirect(page_res):
+        return None, f"status 401: session expired or unauthorized on {PPE_BASE}"
+    if _is_non_subs(page_res):
+        return None, "This account has no active PPE subscription"
+    h = actions.get(action_name)
+    if not h:
+        return None, f"{action_name} not found (site markup changed?)"
+    r = call_action_on(session, PPE_BASE, path, h, args)
+    parsed = extract_data_line(r.text)
+    if not parsed or not parsed.get("success"):
+        return None, _ppe_error(r, parsed, fallback)
+    return parsed.get("data") if isinstance(parsed.get("data"), dict) else {"data": parsed.get("data")}, None
+
+
+def _ppe_form_action(
+    access_token: str,
+    path: str,
+    action_name: str,
+    fields: list[tuple[str, str]],
+    fallback: str,
+) -> tuple[dict | None, str | None]:
+    session = _ppe_session(access_token)
+    actions, page_res = find_actions_on(session, PPE_BASE, path, [action_name])
+    if _is_auth_redirect(page_res):
+        return None, f"status 401: session expired or unauthorized on {PPE_BASE}"
+    if _is_non_subs(page_res):
+        return None, "This account has no active PPE subscription"
+    h = actions.get(action_name)
+    if not h:
+        return None, f"{action_name} not found (site markup changed?)"
+    r = call_form_action_on(session, PPE_BASE, path, h, fields)
+    parsed = extract_data_line(r.text)
+    if not parsed or not parsed.get("success"):
+        return None, _ppe_error(r, parsed, fallback)
+    return parsed.get("data") if isinstance(parsed.get("data"), dict) else {"data": parsed.get("data")}, None
+
+
+def _ppe_api_headers(access_token: str, json_ct: bool = True) -> dict[str, str]:
+    h = {
+        "Authorization": f"Bearer {access_token}",
+        "Origin": PPE_BASE,
+        "Referer": f"{PPE_BASE}/",
+    }
+    if json_ct:
+        h["Content-Type"] = "application/json"
+    return h
+
+
+def _run_ppe_action_mode(req: dict, path: str, action_name: str, args_fn, transform_fn, fallback: str):
+    access_token = req.get("accessToken")
+    if not access_token:
+        print(json.dumps({"ok": False, "error": "accessToken is required"}))
+        return
+    try:
+        payload, err = _ppe_action(access_token, path, action_name, args_fn(req), fallback)
+        if err:
+            print(json.dumps({"ok": False, "error": err}))
+            return
+        out = transform_fn(payload or {})
+        print(json.dumps({"ok": True, **out}))
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+
+
+def run_ppe_translate_text(req: dict):
+    access_token = req.get("accessToken")
+    text = (req.get("text") or "").strip()
+    source_lang = (req.get("sourceLang") or "auto").strip()
+    target_lang = (req.get("targetLang") or "en").strip()
+    if not access_token or not text:
+        print(json.dumps({"ok": False, "error": "accessToken and text are required"}))
+        return
+    try:
+        session = _ppe_session(access_token)
+        r = session.post(
+            f"{PPE_API}/v1/translations/text",
+            headers=_ppe_api_headers(access_token),
+            json={"text": text, "sourceLang": source_lang, "targetLang": target_lang},
+            timeout=60,
+        )
+        if r.status_code in (401, 403):
+            print(json.dumps({"ok": False, "error": f"status {r.status_code}: session expired or unauthorized"}))
+            return
+        body = r.json() if r.text else {}
+        if r.status_code >= 400:
+            print(json.dumps({"ok": False, "error": body.get("message") or f"HTTP {r.status_code}"}))
+            return
+        print(json.dumps({"ok": True, "translation": body.get("data") or body}))
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+
+
+def run_ppe_grammar_submit(req: dict):
+    access_token = req.get("accessToken")
+    text = (req.get("text") or "").strip()
+    model = (req.get("model") or "standard").strip()
+    if not access_token or not text:
+        print(json.dumps({"ok": False, "error": "accessToken and text are required"}))
+        return
+    try:
+        payload, err = _ppe_form_action(
+            access_token,
+            "/dashboard/grammar-checker",
+            "createGrammarAction",
+            [("1_text", text), ("1_model", model)],
+            "failed to submit grammar check",
+        )
+        if err:
+            print(json.dumps({"ok": False, "error": err}))
+            return
+        data = (payload or {}).get("data") or payload or {}
+        print(json.dumps({"ok": True, "jobId": data.get("jobId") or data.get("id")}))
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+
+
+def run_ppe_paraphrase_submit(req: dict):
+    access_token = req.get("accessToken")
+    text = (req.get("text") or "").strip()
+    mode = (req.get("paraphraseMode") or "standar").strip()
+    language = (req.get("language") or "id").strip()
+    if not access_token or not text:
+        print(json.dumps({"ok": False, "error": "accessToken and text are required"}))
+        return
+    try:
+        payload, err = _ppe_form_action(
+            access_token,
+            "/dashboard/paraphrase",
+            "createParaphraseAction",
+            [("1_text", text), ("1_mode", mode), ("1_language", language)],
+            "failed to submit paraphrase",
+        )
+        if err:
+            print(json.dumps({"ok": False, "error": err}))
+            return
+        data = (payload or {}).get("data") or payload or {}
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "jobId": data.get("jobId") or data.get("id"),
+                    "cached": bool(data.get("cached")),
+                    "result": data.get("result"),
+                }
+            )
+        )
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+
+
+def _parse_chat_sse(raw_text: str) -> str:
+    """Parse SSE / streaming lines from /v1/chat/conversations/{id}/messages into plain text."""
+    chunks: list[str] = []
+    for line in raw_text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("data:"):
+            data_str = line[5:].strip()
+            if data_str == "[DONE]":
+                continue
+            try:
+                obj = json.loads(data_str)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict):
+                if isinstance(obj.get("content"), str):
+                    chunks.append(obj["content"])
+                elif isinstance(obj.get("delta"), str):
+                    chunks.append(obj["delta"])
+                elif isinstance(obj.get("text"), str):
+                    chunks.append(obj["text"])
+                elif isinstance(obj.get("choices"), list) and obj["choices"]:
+                    delta = (obj["choices"][0] or {}).get("delta") or {}
+                    if isinstance(delta.get("content"), str):
+                        chunks.append(delta["content"])
+    if chunks:
+        return "".join(chunks)
+    # Fallback: plain JSON response
+    try:
+        obj = json.loads(raw_text)
+        if isinstance(obj, dict):
+            data = obj.get("data") or obj
+            if isinstance(data, dict) and isinstance(data.get("content"), str):
+                return data["content"]
+    except json.JSONDecodeError:
+        pass
+    return raw_text.strip()
+
+
+def run_ppe_chat_send(req: dict):
+    access_token = req.get("accessToken")
+    conv_id = (req.get("conversationId") or "").strip()
+    content = (req.get("content") or "").strip()
+    model = (req.get("model") or "auto").strip()
+    web_search = bool(req.get("webSearch"))
+    deep_research = bool(req.get("deepResearch"))
+    thinking = bool(req.get("thinking"))
+    if not access_token or not conv_id or not content:
+        print(json.dumps({"ok": False, "error": "accessToken, conversationId, and content are required"}))
+        return
+    try:
+        session = _ppe_session(access_token)
+        fields = [
+            ("content", content),
+            ("model", model),
+            ("webSearch", "true" if web_search else "false"),
+            ("deepResearch", "true" if deep_research else "false"),
+            ("thinking", "true" if thinking else "false"),
+        ]
+        body, ct = _build_multipart_action(fields, None)
+        headers = _ppe_api_headers(access_token, json_ct=False)
+        headers["Content-Type"] = ct
+        r = session.post(
+            f"{PPE_API}/v1/chat/conversations/{conv_id}/messages",
+            headers=headers,
+            data=body,
+            timeout=120,
+        )
+        if r.status_code in (401, 403):
+            print(json.dumps({"ok": False, "error": f"status {r.status_code}: session expired or unauthorized"}))
+            return
+        if r.status_code >= 400:
+            print(json.dumps({"ok": False, "error": f"HTTP {r.status_code}: {r.text[:300]}"}))
+            return
+        reply_text = _parse_chat_sse(r.text)
+        print(json.dumps({"ok": True, "reply": reply_text}))
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+
+
+_PPE_ACTION_DISPATCH = {
+    "ppe-gateway-keys": (
+        "/dashboard/ai-gateway",
+        "listApiKeysAction",
+        lambda r: [{"page": int(r.get("page") or 1), "limit": int(r.get("limit") or 20)}],
+        lambda p: {"items": p.get("data") or [], "pagination": p.get("pagination")},
+        "failed to list API keys",
+    ),
+    "ppe-gateway-create-key": (
+        "/dashboard/ai-gateway",
+        "createApiKeyAction",
+        lambda r: [
+            {
+                "label": str(r.get("label") or "").strip(),
+                **({"isUnlimit": True} if r.get("isUnlimit") else {"isUnlimit": False, "limitTime": str(r.get("limitTime") or "1 month")}),
+            }
+        ],
+        lambda p: {"apiKey": p.get("data")},
+        "failed to create API key",
+    ),
+    "ppe-gateway-delete-key": (
+        "/dashboard/ai-gateway",
+        "deleteApiKeyAction",
+        lambda r: [str(r.get("publicId") or "")],
+        lambda p: {"deleted": True},
+        "failed to delete API key",
+    ),
+    "ppe-gateway-summary": (
+        "/dashboard/ai-gateway",
+        "getUsageSummaryAction",
+        lambda r: [],
+        lambda p: {"summary": p.get("data")},
+        "failed to load usage summary",
+    ),
+    "ppe-gateway-logs": (
+        "/dashboard/ai-gateway",
+        "listRequestLogsAction",
+        lambda r: [{"page": int(r.get("page") or 1), "limit": int(r.get("limit") or 20)}],
+        lambda p: {"items": p.get("data") or [], "pagination": p.get("pagination")},
+        "failed to load request logs",
+    ),
+    "ppe-translate-languages": (
+        "/dashboard/file-translator",
+        "getLanguageProvider",
+        lambda r: [],
+        lambda p: {"languages": p.get("data") or {}},
+        "failed to load languages",
+    ),
+    "ppe-translate-history": (
+        "/dashboard/file-translator",
+        "getHistoryTanslationAction",
+        lambda r: [{"page": int(r.get("page") or 1), "limit": int(r.get("limit") or 15)}],
+        lambda p: {"items": p.get("data") or [], "pagination": p.get("pagination")},
+        "failed to load translation history",
+    ),
+    "ppe-translate-delete": (
+        "/dashboard/file-translator",
+        "deleteHistoryTanslationAction",
+        lambda r: [str(r.get("id") or "")],
+        lambda p: {"deleted": True},
+        "failed to delete translation history",
+    ),
+    "ppe-grammar-status": (
+        "/dashboard/grammar-checker",
+        "getGrammarStatusAction",
+        lambda r: [str(r.get("jobId") or "")],
+        lambda p: {"result": p.get("data")},
+        "failed to get grammar status",
+    ),
+    "ppe-paraphrase-status": (
+        "/dashboard/paraphrase",
+        "getParaphraseStatusAction",
+        lambda r: [str(r.get("jobId") or "")],
+        lambda p: {"result": p.get("data")},
+        "failed to get paraphrase status",
+    ),
+    "ppe-chat-history": (
+        "/dashboard/chat",
+        "listHistoryAction",
+        lambda r: [{"page": int(r.get("page") or 1), "limit": int(r.get("limit") or 20), "toolType": "ai-chat"}],
+        lambda p: {"items": p.get("data") or [], "pagination": p.get("pagination")},
+        "failed to list chat history",
+    ),
+    "ppe-chat-create": (
+        "/dashboard/chat",
+        "createConversationAction",
+        lambda r: [{"title": str(r.get("title") or "New Chat"), "model": str(r.get("model") or "auto")}],
+        lambda p: {"conversation": p.get("data")},
+        "failed to create conversation",
+    ),
+    "ppe-chat-messages": (
+        "/dashboard/chat",
+        "getMessagesAction",
+        lambda r: [str(r.get("conversationId") or "")],
+        lambda p: {"messages": p.get("data") or []},
+        "failed to load messages",
+    ),
+    "ppe-chat-delete": (
+        "/dashboard/chat",
+        "deleteConversationAction",
+        lambda r: [str(r.get("conversationId") or "")],
+        lambda p: {"deleted": True},
+        "failed to delete conversation",
+    ),
+    "ppe-citation-list": (
+        "/dashboard/citation-chat",
+        "listCitationConversationsAction",
+        lambda r: [{"page": int(r.get("page") or 1), "limit": int(r.get("limit") or 20)}],
+        lambda p: {"items": p.get("data") or []},
+        "failed to list citation conversations",
+    ),
+    "ppe-citation-create": (
+        "/dashboard/citation-chat",
+        "createCitationConversationAction",
+        lambda r: [{"title": str(r.get("title") or "Research Session")}],
+        lambda p: {"conversation": p.get("data")},
+        "failed to create citation conversation",
+    ),
+    "ppe-citation-messages": (
+        "/dashboard/citation-chat",
+        "getCitationMessagesAction",
+        lambda r: [str(r.get("conversationId") or "")],
+        lambda p: {"messages": p.get("data") or []},
+        "failed to load citation messages",
+    ),
+    "ppe-citation-delete": (
+        "/dashboard/citation-chat",
+        "deleteCitationConversationAction",
+        lambda r: [str(r.get("conversationId") or "")],
+        lambda p: {"deleted": True},
+        "failed to delete citation conversation",
+    ),
+    "ppe-presentation-list": (
+        "/dashboard/presentation",
+        "listPresentationProjectsAction",
+        lambda r: [{"page": int(r.get("page") or 1), "limit": int(r.get("limit") or 20)}],
+        lambda p: {"items": p.get("data") or [], "pagination": p.get("pagination")},
+        "failed to list presentations",
+    ),
+    "ppe-presentation-limits": (
+        "/dashboard/presentation",
+        "getMyLimitsAction",
+        lambda r: [],
+        lambda p: {"limits": p.get("data")},
+        "failed to load presentation limits",
+    ),
+    "ppe-presentation-create": (
+        "/dashboard/presentation",
+        "createBlankPresentationAction",
+        lambda r: [{"title": str(r.get("title") or "Untitled Presentation")}],
+        lambda p: {"project": p.get("data")},
+        "failed to create presentation",
+    ),
+    "ppe-presentation-delete": (
+        "/dashboard/presentation",
+        "deletePresentationProjectAction",
+        lambda r: [str(r.get("id") or "")],
+        lambda p: {"deleted": True},
+        "failed to delete presentation",
+    ),
+}
+
+
 def main():
     raw = sys.stdin.read()
     try:
@@ -1442,6 +1843,22 @@ def main():
         return
     if req.get("mode") == "cdn-delete":
         run_cdn_delete(req)
+        return
+    if req.get("mode") == "ppe-translate-text":
+        run_ppe_translate_text(req)
+        return
+    if req.get("mode") == "ppe-grammar-submit":
+        run_ppe_grammar_submit(req)
+        return
+    if req.get("mode") == "ppe-paraphrase-submit":
+        run_ppe_paraphrase_submit(req)
+        return
+    if req.get("mode") == "ppe-chat-send":
+        run_ppe_chat_send(req)
+        return
+    if req.get("mode") in _PPE_ACTION_DISPATCH:
+        path, action_name, args_fn, transform_fn, fallback = _PPE_ACTION_DISPATCH[req["mode"]]
+        _run_ppe_action_mode(req, path, action_name, args_fn, transform_fn, fallback)
         return
     email = req.get("email")
     password = req.get("password")

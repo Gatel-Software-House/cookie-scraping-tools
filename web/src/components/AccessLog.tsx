@@ -24,11 +24,12 @@ const EVENT_LABEL: Record<AccessLogDto["event"], string> = {
   "cdn-upload": "CDN upload",
   "cdn-delete": "CDN delete",
   "downloader-request": "Downloader request",
+  "ppe-tool": "PPE AI tool",
 };
 
 const EVENTS: Record<"auth" | "cookie", AccessLogDto["event"][]> = {
   auth: ["login", "logout", "settings-change", "force-logout", "account-change", "backup"],
-  cookie: ["cookie-get", "cookie-download", "session-download", "creds-get", "creds-view", "turnitin-check", "cdn-upload", "cdn-delete", "downloader-request"],
+  cookie: ["cookie-get", "cookie-download", "session-download", "creds-get", "creds-view", "turnitin-check", "cdn-upload", "cdn-delete", "downloader-request", "ppe-tool"],
 };
 
 const clock = (ts: number) => new Date(ts * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
