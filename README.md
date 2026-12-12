@@ -290,6 +290,8 @@ Accessible to both **admin** and **user** roles:
 | --- | --- |
 | `https://cdn-ppe.premiumportal.id/be` | PPE generated documents/reports (`NEXT_PUBLIC_CDN_URL`, `PPE_CDN`) |
 | `https://cdn-ppe.premiumportal.id/be/reports/...` | Similarity-checker report PDFs on PPE |
+| `https://cdn-ppe.premiumportal.id/similarity-checker/<userId>/<file>.pdf` | Similarity-checker final report PDFs (registered in storage when the worker succeeds, otherwise orphaned) |
+| `https://cdn-ppe.premiumportal.id/file-translator/<userId>/<file>` | File Translator output documents (always registered in storage with service `translator`, so deletable) |
 | `https://cdn-ppe.premiumportal.id/presentation/user-uploads/<userId>/<uuid>.<ext>` | PPE presentation/asset uploads (R2 public bucket, **no** `/be`) |
 | `https://cdn.premiumportal.id/be` | Main portal generated documents/reports (`PP_CDN`) |
 | `https://cdn.premiumportal.id/be/reports/...` | Turnitins.ai report PDFs |
@@ -320,15 +322,16 @@ read-only:
 
 | Prefix | Why it cannot be deleted |
 | --- | --- |
-| `cdn-ppe.premiumportal.id/be/reports/...`, `cdn-ppe.premiumportal.id/similarity-checker/...` | Similarity reports are only exposed by `listSimilarityHistoryAction`/`getSimilarityDetailAction`. Deleting the history row (`deleteHistoryAction`, `deleteBulkHistoryAction`) returns success but the PDF stays reachable (verified with a cache-busted `GET`, still `200`). No file-delete action exists. |
+| `cdn-ppe.premiumportal.id/be/reports/...`, `cdn-ppe.premiumportal.id/similarity-checker/...` | Similarity reports are only exposed by `listSimilarityHistoryAction`/`getSimilarityDetailAction`. Deleting the history row (`deleteHistoryAction`, `deleteBulkHistoryAction`) returns success but the PDF stays reachable (verified with a cache-busted `GET`, still `200`). If the worker also registered the PDF as a storage row (service `similarity-checker`, seen on one of two probes) the normal storage delete removes it; otherwise there is no endpoint. |
 | `cdn.premiumportal.id/be/reports/...`, `cdn.premiumportal.id/be/uploads/tii/final/...` | Turnitins.ai exposes only `isTurnitinAIActive`, `getTurnitinsAIUserQuota`, `getTurnitinsAIDocuments`, `submitTurnitinsAI`. There is no delete action, and a raw `DELETE` on the CDN URL returns S3 `AccessDenied`. |
 | `cdn.premiumportal.id/be/uploads/types/...` | Static app/catalog logos, not owned by an account and not listed by any API. |
 | Main portal (`premiumportal.id`) | Has no storage/presentation API at all (`/dashboard/setting` and `/dashboard/presentation` return `404`). |
 
 The `/cdn` page therefore lists only PPE storage files and presentation
 uploads, because those are the only records whose R2 objects can actually be
-removed. Generated reports stay orphaned in R2 until the portal ships its own
-delete endpoint.
+removed. File Translator output is included automatically (storage service
+`translator`). Generated reports that the portal never registers in storage stay
+orphaned in R2 until the portal ships its own delete endpoint.
 
 Cloudflare's edge cache may keep serving a previously fetched file until its TTL
 expires even though the R2 object is already gone. Append a cache-busting query
