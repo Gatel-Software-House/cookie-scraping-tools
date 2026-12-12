@@ -1,21 +1,27 @@
 import { config } from "./config.js";
-import { now } from "./db.js";
+import { logRun, now } from "./db.js";
 import {
   countItemFetches,
+  getAccount,
   hasItemSnapshot,
   latestItemSnapshot,
   latestSnapshot,
   listAccounts,
   listPortalApps,
   listPortalItems,
+  markItemCredsFetch,
   markItemFetch,
   recordItemFetch,
   saveItemCookies,
+  saveItemCreds,
+  type AccountRow,
+  type CatalogSource,
   type PortalAppRow,
+  type PortalItemRow,
 } from "./accounts.js";
-import { fetchItemCookiesLive } from "./portal.js";
+import { fetchItemCookiesLive, fetchItemCredsLive } from "./portal.js";
 import { refreshAccountLocked } from "./refresh.js";
-
+import { getFetchDelaySec } from "./settings.js";
 /**
  * Backup cookie APP (Netflix, Canva, ChatGPT, dst.) dari dashboard admin.
  *
@@ -45,16 +51,22 @@ export interface BackupItemResult {
   error?: string;
 }
 
+export type FetchJobKind = "cookies" | "creds";
+
 export interface BackupJob {
   id: string;
   status: "running" | "done" | "cancelled" | "failed";
   delaySec: number;
   dailyCap: number;
-  /** Akun aktif yang punya app bertipe cookie. */
+  scopeAccountId: string | null;
+  scopeAppId: string | null;
+  source: CatalogSource;
+  kind: FetchJobKind;
+  /** Akun aktif yang punya app bertipe cookie/creds. */
   accounts: number;
   /** Jumlah app (akun+app) yang dipindai. */
   apps: number;
-  /** Total item cookie di semua akun/app. */
+  /** Total item di semua akun/app yang dipindai. */
   totalItems: number;
   /** Item yang sudah diproses (termasuk yang dilewati). */
   completed: number;
@@ -122,11 +134,30 @@ export function cancelBackup(): boolean {
   return true;
 }
 
-/** App yang punya cookie per item. "autofill"/"list" hanya berisi kredensial. */
-function cookieApps(accountId: string): PortalAppRow[] {
-  return listPortalApps(accountId).filter((a) => a.target_type === "cookies");
+const isTurnitinApp = (a: PortalAppRow) =>
+  /turnitin/i.test(a.name) || /\/turnitins?ai\b|\/turnitin\b/i.test(a.url ?? "");
+
+function targetApps(
+  accountId: string,
+  opts: { appId?: string; source?: CatalogSource; kind?: FetchJobKind },
+): PortalAppRow[] {
+  const source = opts.source ?? "live";
+  const kind = opts.kind ?? "cookies";
+  return listPortalApps(accountId, source).filter((a) => {
+    if (opts.appId && a.app_id !== opts.appId) return false;
+    if (kind === "creds") {
+      if (a.target_type === "autofill") return true;
+      return a.target_type === "link" && !isTurnitinApp(a);
+    }
+    return a.target_type === "cookies";
+  });
 }
 
+function targetAccounts(accountId?: string): AccountRow[] {
+  if (!accountId) return listAccounts();
+  const acct = getAccount(accountId);
+  return acct ? [acct] : [];
+}
 function accessTokenOf(accountId: string): string | null {
   const snap = latestSnapshot(accountId);
   if (!snap) return null;
@@ -147,26 +178,40 @@ function accessTokenOf(accountId: string): string | null {
  * Hitung berapa item yang akan diambil vs dilewati, tanpa menyentuh provider.
  * Dipakai dialog backup untuk menampilkan estimasi sebelum mulai.
  */
-export function getBackupPreview(delaySec: number, dailyCap: number): BackupPreview {
+export interface FetchJobScope {
+  accountId?: string;
+  appId?: string;
+  source?: CatalogSource;
+  kind?: FetchJobKind;
+}
+
+/**
+ * Hitung berapa item yang akan diambil vs dilewati, tanpa menyentuh provider.
+ * Dipakai dialog backup dan fetch-all untuk estimasi sebelum mulai.
+ */
+export function getBackupPreview(delaySec: number, dailyCap: number, scope: FetchJobScope = {}): BackupPreview {
   const accounts = new Set<string>();
   const apps = new Set<string>();
+  const source = scope.source ?? "live";
+  const kind = scope.kind ?? "cookies";
   let items = 0;
   let ready = 0;
   let fetchable = 0;
   let capped = 0;
 
-  for (const acct of listAccounts()) {
-    const list = cookieApps(acct.id);
+  for (const acct of targetAccounts(scope.accountId)) {
+    const list = targetApps(acct.id, scope);
     if (!list.length) continue;
     accounts.add(acct.id);
     for (const app of list) {
-      const appItems = listPortalItems(acct.id, app.app_id);
+      const appItems = listPortalItems(acct.id, app.app_id, source);
       if (!appItems.length) continue;
       apps.add(`${acct.id}:${app.app_id}`);
-      let remaining = Math.max(0, dailyCap - countItemFetches(acct.id, app.app_id, config.backup.capWindowSec));
+      let remaining = kind === "creds" ? Number.MAX_SAFE_INTEGER : Math.max(0, dailyCap - countItemFetches(acct.id, app.app_id, config.backup.capWindowSec));
       for (const item of appItems) {
         items++;
-        if (hasItemSnapshot(acct.id, item.item_id)) {
+        const saved = kind === "creds" ? item.has_creds > 0 : hasItemSnapshot(acct.id, item.item_id);
+        if (saved) {
           ready++;
           continue;
         }
@@ -191,16 +236,37 @@ export function getBackupPreview(delaySec: number, dailyCap: number): BackupPrev
   };
 }
 
-/** Mulai job backup. Parameter sudah divalidasi pemanggil (lihat server.ts). */
-export function startBackup(opts: { delaySec: number; dailyCap: number }): { ok: true; job: BackupJob } | { ok: false; error: string } {
-  if (job?.status === "running") return { ok: false, error: "A backup is already running. Wait for it to finish or cancel it first." };
+export interface StartBackupOptions extends FetchJobScope {
+  delaySec: number;
+  dailyCap: number;
+}
 
-  const accounts = listAccounts();
+/** Mulai job backup / fetch-all di latar belakang. Parameter sudah divalidasi pemanggil. */
+export function startBackup(opts: StartBackupOptions): { ok: true; job: BackupJob } | { ok: false; error: string } {
+  if (job?.status === "running") {
+    return { ok: false, error: "A background fetch job is already running. Wait for it to finish or cancel it first." };
+  }
+
+  if (opts.accountId && !getAccount(opts.accountId)) {
+    return { ok: false, error: "Account not found." };
+  }
+  const accounts = targetAccounts(opts.accountId);
   if (!accounts.length) return { ok: false, error: "No active accounts to back up. Add or enable an account first." };
 
-  const preview = getBackupPreview(opts.delaySec, opts.dailyCap);
+  const source = opts.source ?? "live";
+  const kind = opts.kind ?? "cookies";
+  const preview = getBackupPreview(opts.delaySec, opts.dailyCap, opts);
   if (!preview.items) {
-    return { ok: false, error: "No cookie apps in the catalog yet. Wait for the worker to sync the app list first." };
+    return {
+      ok: false,
+      error: kind === "creds" ? "No credential items in this selection." : "No cookie apps in the catalog yet. Wait for the worker to sync the app list first.",
+    };
+  }
+  if (opts.accountId && preview.fetchable === 0) {
+    return {
+      ok: false,
+      error: preview.capped > 0 ? "Daily limit reached for these apps. Try again later or raise the daily cap." : `All ${kind === "creds" ? "credentials" : "cookies"} are already saved.`,
+    };
   }
 
   const startedAt = now();
@@ -209,6 +275,10 @@ export function startBackup(opts: { delaySec: number; dailyCap: number }): { ok:
     status: "running",
     delaySec: opts.delaySec,
     dailyCap: opts.dailyCap,
+    scopeAccountId: opts.accountId ?? null,
+    scopeAppId: opts.appId ?? null,
+    source,
+    kind,
     accounts: preview.accounts,
     apps: preview.apps,
     totalItems: preview.items,
@@ -239,7 +309,7 @@ function pushResult(target: BackupJob, result: BackupItemResult) {
   target.updatedAt = now();
 }
 
-async function runBackup(target: BackupJob, opts: { delaySec: number; dailyCap: number }) {
+async function runBackup(target: BackupJob, opts: StartBackupOptions) {
   try {
     /** Jeda diterapkan sebelum request ke-2 dan seterusnya. */
     let requests = 0;
@@ -253,9 +323,13 @@ async function runBackup(target: BackupJob, opts: { delaySec: number; dailyCap: 
       requests++;
     };
 
-    for (const account of listAccounts()) {
-      if (cancelRequested) break;
-      const apps = cookieApps(account.id);
+    const source = opts.source ?? "live";
+    const kind = opts.kind ?? "cookies";
+    let stoppedReason: string | null = null;
+
+    for (const account of targetAccounts(opts.accountId)) {
+      if (cancelRequested || stoppedReason) break;
+      const apps = targetApps(account.id, opts);
       if (!apps.length) continue;
 
       target.currentAccountId = account.id;
@@ -264,14 +338,12 @@ async function runBackup(target: BackupJob, opts: { delaySec: number; dailyCap: 
       target.currentItemName = null;
       target.updatedAt = now();
 
-      // Apakah akun ini benar-benar punya item yang akan diambil? Kalau semua
-      // sudah tersimpan atau tertahan batas harian, tidak perlu login sama
-      // sekali -- cukup pakai snapshot yang ada.
       let needsFetch = false;
       for (const app of apps) {
-        let remaining = Math.max(0, opts.dailyCap - countItemFetches(account.id, app.app_id, config.backup.capWindowSec));
-        for (const item of listPortalItems(account.id, app.app_id)) {
-          if (hasItemSnapshot(account.id, item.item_id)) continue;
+        let remaining = kind === "creds" ? Number.MAX_SAFE_INTEGER : Math.max(0, opts.dailyCap - countItemFetches(account.id, app.app_id, config.backup.capWindowSec));
+        for (const item of listPortalItems(account.id, app.app_id, source)) {
+          const saved = kind === "creds" ? item.has_creds > 0 : hasItemSnapshot(account.id, item.item_id);
+          if (saved) continue;
           if (remaining > 0) {
             needsFetch = true;
             break;
@@ -281,8 +353,6 @@ async function runBackup(target: BackupJob, opts: { delaySec: number; dailyCap: 
         if (needsFetch) break;
       }
 
-      // Sesi portal hanya diperlukan kalau ada yang mau diambil. Login ulang
-      // hanya kalau snapshot hilang / token sudah kedaluwarsa.
       let token: string | null = null;
       if (needsFetch) {
         token = accessTokenOf(account.id);
@@ -293,51 +363,50 @@ async function runBackup(target: BackupJob, opts: { delaySec: number; dailyCap: 
           if (cancelRequested) break;
           const login = await refreshAccountLocked(account.id, "manual");
           token = login.ok ? accessTokenOf(account.id) : null;
-          // Kalau login gagal, biarkan token null: loop di bawah tetap
-          // menghitung item yang sudah tersimpan/tertahan cap, dan hanya item
-          // yang benar-benar mau diambil yang ditandai error.
         }
       }
 
+      let consecutiveFail = 0;
       for (const app of apps) {
-        if (cancelRequested) break;
-        const items = listPortalItems(account.id, app.app_id);
+        if (cancelRequested || stoppedReason) break;
+        const items: PortalItemRow[] = listPortalItems(account.id, app.app_id, source);
         for (const item of items) {
-          if (cancelRequested) break;
+          if (cancelRequested || stoppedReason) break;
 
-          // Sudah pernah diambil (manual atau backup sebelumnya): pakai yang ada.
-          if (hasItemSnapshot(account.id, item.item_id)) {
+          const saved = kind === "creds" ? item.has_creds > 0 : hasItemSnapshot(account.id, item.item_id);
+          if (saved) {
             target.existing++;
             target.completed++;
             target.updatedAt = now();
             continue;
           }
 
-          const used = countItemFetches(account.id, app.app_id, config.backup.capWindowSec);
-          if (used >= opts.dailyCap) {
-            target.capped++;
-            target.completed++;
-            pushResult(target, {
-              accountId: account.id,
-              accountLabel: account.label,
-              appId: app.app_id,
-              appName: app.name,
-              itemId: item.item_id,
-              itemName: item.item_name ?? item.item_id,
-              outcome: "capped",
-              error: `Daily limit reached (${used}/${opts.dailyCap} in 24h)`,
-            });
-            continue;
+          if (kind === "cookies") {
+            const used = countItemFetches(account.id, app.app_id, config.backup.capWindowSec);
+            if (used >= opts.dailyCap) {
+              target.capped++;
+              target.completed++;
+              pushResult(target, {
+                accountId: account.id,
+                accountLabel: account.label,
+                appId: app.app_id,
+                appName: app.name,
+                itemId: item.item_id,
+                itemName: item.item_name ?? item.item_id,
+                outcome: "capped",
+                error: `Daily limit reached (${used}/${opts.dailyCap} in 24h)`,
+              });
+              continue;
+            }
           }
 
           target.currentAppName = app.name;
           target.currentItemName = item.item_name ?? item.item_id;
           target.updatedAt = now();
           if (!token) {
-            // Tidak mungkin terjadi (needsFetch=true berarti token sudah ada),
-            // tapi jangan pernah memanggil provider tanpa token.
             target.failed++;
             target.completed++;
+            consecutiveFail++;
             pushResult(target, {
               accountId: account.id,
               accountLabel: account.label,
@@ -348,17 +417,37 @@ async function runBackup(target: BackupJob, opts: { delaySec: number; dailyCap: 
               outcome: "error",
               error: "Portal session unavailable",
             });
+            if (consecutiveFail >= 3) {
+              stoppedReason = "Stopped after 3 consecutive errors: Portal session unavailable";
+              break;
+            }
             continue;
           }
           await pace();
           if (cancelRequested) break;
 
-          const res = await fetchItemCookiesLive(token, item.item_id);
-          recordItemFetch(account.id, app.app_id, item.item_id, res.ok);
+          const t0 = Date.now();
+          const fetchWith401Retry = async <T extends { ok: true } | { ok: false; error: string }>(
+            call: (t: string) => Promise<T>,
+          ): Promise<T> => {
+            let out = await call(token!);
+            if (!out.ok && /\bstatus 401\b|token.*expired|invalid.*token/i.test(out.error)) {
+              const refreshed = await refreshAccountLocked(account.id, "manual");
+              if (refreshed.ok) {
+                const next = accessTokenOf(account.id);
+                if (next && next !== token) {
+                  token = next;
+                  out = await call(next);
+                }
+              }
+            }
+            return out;
+          };
 
-          if (!res.ok) {
-            markItemFetch(account.id, item.item_id, { error: res.error });
+          const recordFail = (err: string) => {
+            logRun(account.id, "item-fetch", false, `${item.item_name ?? item.item_id}: ${err}`, Date.now() - t0);
             target.failed++;
+            consecutiveFail++;
             pushResult(target, {
               accountId: account.id,
               accountLabel: account.label,
@@ -367,22 +456,59 @@ async function runBackup(target: BackupJob, opts: { delaySec: number; dailyCap: 
               itemId: item.item_id,
               itemName: item.item_name ?? item.item_id,
               outcome: "error",
-              error: res.error,
+              error: err,
             });
+            if (/\b429\b|rate.?limit|too many/i.test(err)) {
+              stoppedReason = `Rate limited (429): ${err}`;
+            } else if (consecutiveFail >= 3) {
+              stoppedReason = `Stopped after 3 consecutive errors: ${err}`;
+            }
+          };
+
+          if (kind === "creds") {
+            const res = await fetchWith401Retry((t) => fetchItemCredsLive(t, item.item_id));
+            if (!res.ok) {
+              markItemCredsFetch(account.id, item.item_id, { error: res.error });
+              recordFail(res.error);
+            } else {
+              consecutiveFail = 0;
+              saveItemCreds(account.id, item.item_id, { url: res.url, username: res.username, password: res.password });
+              markItemCredsFetch(account.id, item.item_id, { error: null });
+              logRun(account.id, "item-fetch", true, `${item.item_name ?? item.item_id}: background fetched credentials`, Date.now() - t0);
+              target.fetched++;
+              pushResult(target, {
+                accountId: account.id,
+                accountLabel: account.label,
+                appId: app.app_id,
+                appName: app.name,
+                itemId: item.item_id,
+                itemName: item.item_name ?? item.item_id,
+                outcome: "fetched",
+              });
+            }
           } else {
-            saveItemCookies(account.id, item.item_id, res.cookies);
-            markItemFetch(account.id, item.item_id, { cookieCount: res.cookies.length, error: null });
-            target.fetched++;
-            pushResult(target, {
-              accountId: account.id,
-              accountLabel: account.label,
-              appId: app.app_id,
-              appName: app.name,
-              itemId: item.item_id,
-              itemName: item.item_name ?? item.item_id,
-              outcome: "fetched",
-              cookieCount: res.cookies.length,
-            });
+            const res = await fetchWith401Retry((t) => fetchItemCookiesLive(t, item.item_id));
+            recordItemFetch(account.id, app.app_id, item.item_id, res.ok);
+            if (!res.ok) {
+              markItemFetch(account.id, item.item_id, { error: res.error });
+              recordFail(res.error);
+            } else {
+              consecutiveFail = 0;
+              saveItemCookies(account.id, item.item_id, res.cookies);
+              markItemFetch(account.id, item.item_id, { cookieCount: res.cookies.length, error: null });
+              logRun(account.id, "item-fetch", true, `${item.item_name ?? item.item_id}: background fetched ${res.cookies.length} cookies`, Date.now() - t0);
+              target.fetched++;
+              pushResult(target, {
+                accountId: account.id,
+                accountLabel: account.label,
+                appId: app.app_id,
+                appName: app.name,
+                itemId: item.item_id,
+                itemName: item.item_name ?? item.item_id,
+                outcome: "fetched",
+                cookieCount: res.cookies.length,
+              });
+            }
           }
           target.completed++;
           target.updatedAt = now();
@@ -393,7 +519,8 @@ async function runBackup(target: BackupJob, opts: { delaySec: number; dailyCap: 
       target.currentItemName = null;
     }
 
-    target.status = cancelRequested ? "cancelled" : "done";
+    if (stoppedReason) target.error = stoppedReason;
+    target.status = cancelRequested ? "cancelled" : stoppedReason && target.fetched === 0 ? "failed" : "done";
   } catch (e) {
     target.status = "failed";
     target.error = (e as Error).message;
@@ -507,7 +634,7 @@ export function buildAppsBundle(): AppsBackupBundle {
 
 /** Jeda default dari .env, sudah dijepit ke batas aman. */
 export function defaultDelaySec(): number {
-  return Math.min(Math.max(Math.floor(config.backup.delaySec), config.backup.minDelaySec), config.backup.maxDelaySec);
+  return getFetchDelaySec();
 }
 
 /** Batas harian default dari .env, sudah dijepit ke batas aman. */

@@ -36,10 +36,11 @@ function matchesFilter(a: AccountDto, f: Filter) {
 
 const minutesOf = (sec: number) => Math.max(1, Math.round(sec / 60));
 
-/** Pengaturan jeda cek / auto-fetch akun di background worker (lihat /api/settings/worker). */
+/** Pengaturan jeda cek & fetch-all di background worker (lihat /api/settings/worker). */
 function AutoCheckSettingsCard() {
   const [settings, setSettings] = useState<WorkerSettingsDto | null>(null);
   const [minutes, setMinutes] = useState("");
+  const [fetchDelay, setFetchDelay] = useState("");
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -48,6 +49,7 @@ function AutoCheckSettingsCard() {
       (s) => {
         setSettings(s);
         setMinutes(String(minutesOf(s.checkIntervalSec)));
+        setFetchDelay(String(s.fetchDelaySec));
       },
       (e: Error) => setLoadError(e.message),
     );
@@ -57,10 +59,17 @@ function AutoCheckSettingsCard() {
     e.preventDefault();
     setBusy(true);
     try {
-      const { checkIntervalSec } = await api.setWorkerCheckInterval(Math.round(Number(minutes) * 60));
-      setSettings((s) => (s ? { ...s, checkIntervalSec } : s));
-      setMinutes(String(minutesOf(checkIntervalSec)));
-      toast.success("Auto-check interval saved", `Worker checks active accounts every ${plural(minutesOf(checkIntervalSec), "minute")}.`);
+      const res = await api.setWorkerSettings({
+        checkIntervalSec: Math.round(Number(minutes) * 60),
+        fetchDelaySec: Math.round(Number(fetchDelay)),
+      });
+      setSettings((s) => (s ? { ...s, ...res } : s));
+      setMinutes(String(minutesOf(res.checkIntervalSec)));
+      setFetchDelay(String(res.fetchDelaySec));
+      toast.success(
+        "Worker settings saved",
+        `Check every ${plural(minutesOf(res.checkIntervalSec), "minute")} · fetch-all delay ${res.fetchDelaySec}s.`,
+      );
     } catch (e) {
       toast.error("Could not save", (e as Error).message);
     } finally {
@@ -73,45 +82,70 @@ function AutoCheckSettingsCard() {
 
   const minMinutes = Math.max(1, Math.ceil(settings.minSec / 60));
   const maxMinutes = Math.floor(settings.maxSec / 60);
-  const dirty = minutes !== String(minutesOf(settings.checkIntervalSec));
+  const dirty =
+    minutes !== String(minutesOf(settings.checkIntervalSec)) || fetchDelay !== String(settings.fetchDelaySec);
 
   return (
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
-          <Clock className="size-4 text-brand" /> Auto-check interval
+          <Clock className="size-4 text-brand" /> Worker intervals
         </CardTitle>
         <CardDescription>
-          How often the background worker checks each enabled account and re-fetches cookies if a session expired.
+          Background timing for account session checks and server-side Fetch all jobs.
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <form onSubmit={(e) => void save(e)} className="flex flex-wrap items-end gap-3">
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="worker-check-min">Minutes</Label>
-            <Input
-              id="worker-check-min"
-              type="number"
-              min={minMinutes}
-              max={maxMinutes}
-              step={1}
-              className="w-28"
-              value={minutes}
-              onChange={(e) => setMinutes(e.target.value)}
-            />
+        <form onSubmit={(e) => void save(e)} className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="worker-check-min">Auto-check (minutes)</Label>
+              <Input
+                id="worker-check-min"
+                type="number"
+                min={minMinutes}
+                max={maxMinutes}
+                step={1}
+                className="w-28"
+                value={minutes}
+                onChange={(e) => setMinutes(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {[1, 5, 15, 30, 60].filter((m) => m >= minMinutes && m <= maxMinutes).map((m) => (
+                <Button key={m} type="button" size="sm" variant={Number(minutes) === m ? "secondary" : "ghost"} onClick={() => setMinutes(String(m))}>
+                  {m < 60 ? `${m}m` : `${m / 60}h`}
+                </Button>
+              ))}
+            </div>
           </div>
-          <div className="flex flex-wrap gap-1">
-            {[1, 5, 15, 30, 60].filter((m) => m >= minMinutes && m <= maxMinutes).map((m) => (
-              <Button key={m} type="button" size="sm" variant={Number(minutes) === m ? "secondary" : "ghost"} onClick={() => setMinutes(String(m))}>
-                {m < 60 ? `${m}m` : `${m / 60}h`}
-              </Button>
-            ))}
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="worker-fetch-delay">Fetch-all delay (seconds)</Label>
+              <Input
+                id="worker-fetch-delay"
+                type="number"
+                min={settings.minFetchDelaySec}
+                max={settings.maxFetchDelaySec}
+                step={1}
+                className="w-28"
+                value={fetchDelay}
+                onChange={(e) => setFetchDelay(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {[10, 30, 60, 120].filter((s) => s >= settings.minFetchDelaySec && s <= settings.maxFetchDelaySec).map((s) => (
+                <Button key={s} type="button" size="sm" variant={Number(fetchDelay) === s ? "secondary" : "ghost"} onClick={() => setFetchDelay(String(s))}>
+                  {s}s
+                </Button>
+              ))}
+            </div>
+            <Button type="submit" disabled={busy || !minutes || !fetchDelay || !dirty}>
+              {busy ? "Saving…" : "Save"}
+            </Button>
           </div>
-          <Button type="submit" disabled={busy || !minutes || !dirty}>
-            {busy ? "Saving…" : "Save"}
-          </Button>
-          <p className="basis-full text-xs text-muted-foreground">
-            Between {minMinutes} and {maxMinutes} minutes. Takes effect on the next worker tick without restarting.
+          <p className="text-xs text-muted-foreground">
+            Auto-check: {minMinutes}–{maxMinutes}m. Fetch-all delay: {settings.minFetchDelaySec}–{settings.maxFetchDelaySec}s (default 30s, applied immediately on server-side Fetch all jobs).
           </p>
         </form>
       </CardContent>

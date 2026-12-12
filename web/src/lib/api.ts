@@ -44,11 +44,17 @@ export interface BackupItemResultDto {
   error?: string;
 }
 
+export type FetchJobKind = "cookies" | "creds";
+
 export interface BackupJobDto {
   id: string;
   status: "running" | "done" | "cancelled" | "failed";
   delaySec: number;
   dailyCap: number;
+  scopeAccountId?: string | null;
+  scopeAppId?: string | null;
+  source?: CatalogSource;
+  kind?: FetchJobKind;
   accounts: number;
   apps: number;
   totalItems: number;
@@ -67,6 +73,14 @@ export interface BackupJobDto {
   nextRunAt: number | null;
   results: BackupItemResultDto[];
   error?: string;
+}
+
+export interface FetchJobStatusDto {
+  job: BackupJobDto | null;
+  delaySec: number;
+  minDelaySec: number;
+  maxDelaySec: number;
+  dailyCap: number;
 }
 
 export interface BackupPreviewDto {
@@ -253,6 +267,9 @@ export interface WorkerSettingsDto {
   checkIntervalSec: number;
   minSec: number;
   maxSec: number;
+  fetchDelaySec: number;
+  minFetchDelaySec: number;
+  maxFetchDelaySec: number;
 }
 
 export interface UserDto {
@@ -347,8 +364,8 @@ export const api = {
   setSessionTtl: (ttlSec: number) =>
     req<{ ttlSec: number }>("/api/settings/session", { method: "PUT", body: JSON.stringify({ ttlSec }) }),
   workerSettings: () => req<WorkerSettingsDto>("/api/settings/worker"),
-  setWorkerCheckInterval: (checkIntervalSec: number) =>
-    req<{ checkIntervalSec: number }>("/api/settings/worker", { method: "PUT", body: JSON.stringify({ checkIntervalSec }) }),
+  setWorkerSettings: (patch: { checkIntervalSec?: number; fetchDelaySec?: number }) =>
+    req<{ checkIntervalSec: number; fetchDelaySec: number }>("/api/settings/worker", { method: "PUT", body: JSON.stringify(patch) }),
   logout: () => req<{ ok: true }>("/api/logout", { method: "POST" }),
   accounts: () => req<AccountDto[]>("/api/accounts"),
   account: (accountId: string) => req<AccountDto>(`/api/accounts/${accountId}`),
@@ -372,6 +389,17 @@ export const api = {
       body: JSON.stringify({ delaySec, dailyCap }),
     }),
   cancelBackup: () => req<{ ok: true }>("/api/backup/apps/cancel", { method: "POST", body: "{}" }),
+  fetchJob: (accountId: string) => req<FetchJobStatusDto>(`/api/accounts/${encodeURIComponent(accountId)}/fetch-job`),
+  startFetchJob: (
+    accountId: string,
+    opts: { appId?: string; source?: CatalogSource; kind?: FetchJobKind; delaySec?: number; dailyCap?: number } = {},
+  ) =>
+    req<{ ok: true; job: BackupJobDto }>(`/api/accounts/${encodeURIComponent(accountId)}/fetch-job/start`, {
+      method: "POST",
+      body: JSON.stringify(opts),
+    }),
+  cancelFetchJob: (accountId: string) =>
+    req<{ ok: true }>(`/api/accounts/${encodeURIComponent(accountId)}/fetch-job/cancel`, { method: "POST", body: "{}" }),
   backupUrl: () => "/api/backup/apps.json",
   apps: (accountId: string, source: CatalogSource = "live") =>
     req<AppDto[]>(`/api/accounts/${accountId}/apps${source === "backup" ? "?source=backup" : ""}`),

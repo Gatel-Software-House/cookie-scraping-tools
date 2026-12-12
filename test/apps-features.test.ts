@@ -328,4 +328,47 @@ describe("Apps search and per-app export", () => {
     ).json()) as { itemCount: number };
     assert.equal(bundle.itemCount, 2);
   });
+
+  it("defaults fetch-all worker delay to 30s, allows admin update, and runs server-side fetch-job", async () => {
+    const settingsRes = await fetch(`${baseUrl}/api/settings/worker`, { headers: { Cookie: adminCookie } });
+    assert.equal(settingsRes.status, 200);
+    const settings = (await settingsRes.json()) as { fetchDelaySec: number; minFetchDelaySec: number; maxFetchDelaySec: number };
+    assert.equal(settings.fetchDelaySec, 30);
+
+    const badDelay = await fetch(`${baseUrl}/api/settings/worker`, {
+      method: "PUT",
+      headers: { Cookie: adminCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ fetchDelaySec: 1 }),
+    });
+    assert.equal(badDelay.status, 400);
+
+    const jobStatus0 = (await (
+      await fetch(`${baseUrl}/api/accounts/${activeAccId}/fetch-job`, { headers: { Cookie: userCookie } })
+    ).json()) as { delaySec: number; job: unknown };
+    assert.equal(jobStatus0.delaySec, 30);
+
+    // Start a server-side fetch job for QuillBot (qb-2 is unfetched; qb-1 already saved).
+    const startRes = await fetch(`${baseUrl}/api/accounts/${activeAccId}/fetch-job/start`, {
+      method: "POST",
+      headers: { Cookie: userCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ appId: "app-quill", source: "live", kind: "creds" }),
+    });
+    assert.equal(startRes.status, 200);
+    const started = (await startRes.json()) as { ok: true; job: { id: string; delaySec: number; status: string; totalItems: number } };
+    assert.equal(started.ok, true);
+    assert.equal(started.job.delaySec, 30);
+    assert.equal(started.job.totalItems, 2);
+
+    // Cancel or let it finish quickly; either way job endpoint returns clean status.
+    await fetch(`${baseUrl}/api/accounts/${activeAccId}/fetch-job/cancel`, {
+      method: "POST",
+      headers: { Cookie: userCookie, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const afterJob = (await (
+      await fetch(`${baseUrl}/api/accounts/${activeAccId}/fetch-job`, { headers: { Cookie: userCookie } })
+    ).json()) as { job: { id: string; status: string } | null };
+    assert.ok(afterJob.job);
+    assert.equal(afterJob.job.id, started.job.id);
+  });
 });

@@ -28,11 +28,15 @@ import {
 import {
   ACCOUNT_CHECK_MAX_SEC,
   ACCOUNT_CHECK_MIN_SEC,
+  FETCH_DELAY_MAX_SEC,
+  FETCH_DELAY_MIN_SEC,
   SESSION_TTL_MAX_SEC,
   SESSION_TTL_MIN_SEC,
   getAccountCheckIntervalSec,
+  getFetchDelaySec,
   getSessionTtlSec,
   setAccountCheckIntervalSec,
+  setFetchDelaySec,
   setSessionTtlSec,
 } from "./settings.js";
 import {
@@ -251,17 +255,39 @@ app.get("/api/settings/worker", async () => ({
   checkIntervalSec: getAccountCheckIntervalSec(),
   minSec: ACCOUNT_CHECK_MIN_SEC,
   maxSec: ACCOUNT_CHECK_MAX_SEC,
+  fetchDelaySec: getFetchDelaySec(),
+  minFetchDelaySec: FETCH_DELAY_MIN_SEC,
+  maxFetchDelaySec: FETCH_DELAY_MAX_SEC,
 }));
 
-app.put<{ Body: { checkIntervalSec?: unknown } }>("/api/settings/worker", async (req, reply) => {
-  const raw = Number(req.body?.checkIntervalSec);
-  if (!Number.isFinite(raw) || raw < ACCOUNT_CHECK_MIN_SEC || raw > ACCOUNT_CHECK_MAX_SEC) {
+app.put<{ Body: { checkIntervalSec?: unknown; fetchDelaySec?: unknown } }>("/api/settings/worker", async (req, reply) => {
+  const hasCheck = req.body?.checkIntervalSec !== undefined;
+  const hasDelay = req.body?.fetchDelaySec !== undefined;
+  if (!hasCheck && !hasDelay) {
     reply.code(400);
-    return { error: `Check interval must be between ${ACCOUNT_CHECK_MIN_SEC} and ${ACCOUNT_CHECK_MAX_SEC} seconds` };
+    return { error: "Provide checkIntervalSec or fetchDelaySec" };
   }
-  const checkIntervalSec = setAccountCheckIntervalSec(raw);
-  logAccess(req, "settings-change", { ok: true, message: `Auto-check interval changed to ${Math.round(checkIntervalSec / 60)}m` });
-  return { checkIntervalSec };
+  let checkIntervalSec = getAccountCheckIntervalSec();
+  let fetchDelaySec = getFetchDelaySec();
+  if (hasCheck) {
+    const raw = Number(req.body?.checkIntervalSec);
+    if (!Number.isFinite(raw) || raw < ACCOUNT_CHECK_MIN_SEC || raw > ACCOUNT_CHECK_MAX_SEC) {
+      reply.code(400);
+      return { error: `Check interval must be between ${ACCOUNT_CHECK_MIN_SEC} and ${ACCOUNT_CHECK_MAX_SEC} seconds` };
+    }
+    checkIntervalSec = setAccountCheckIntervalSec(raw);
+    logAccess(req, "settings-change", { ok: true, message: `Auto-check interval changed to ${Math.round(checkIntervalSec / 60)}m` });
+  }
+  if (hasDelay) {
+    const raw = Number(req.body?.fetchDelaySec);
+    if (!Number.isFinite(raw) || raw < FETCH_DELAY_MIN_SEC || raw > FETCH_DELAY_MAX_SEC) {
+      reply.code(400);
+      return { error: `Fetch-all delay must be between ${FETCH_DELAY_MIN_SEC} and ${FETCH_DELAY_MAX_SEC} seconds` };
+    }
+    fetchDelaySec = setFetchDelaySec(raw);
+    logAccess(req, "settings-change", { ok: true, message: `Fetch-all worker delay changed to ${fetchDelaySec}s` });
+  }
+  return { checkIntervalSec, fetchDelaySec };
 });
 
 // ---------- manajemen user (khusus admin) ----------
@@ -856,6 +882,69 @@ app.post("/api/backup/apps/cancel", async (req, reply) => {
   return { ok: true };
 });
 
+// ---------- background fetch-all job per akun/app (USER) ----------
+
+app.get<{ Params: { id: string } }>("/api/accounts/:id/fetch-job", USER, async (req) => ({
+  job: getBackupJob(),
+  delaySec: defaultDelaySec(),
+  minDelaySec: config.backup.minDelaySec,
+  maxDelaySec: config.backup.maxDelaySec,
+  dailyCap: defaultDailyCap(),
+}));
+
+app.post<{
+  Params: { id: string };
+  Body: { appId?: unknown; source?: unknown; kind?: unknown; delaySec?: unknown; dailyCap?: unknown };
+}>("/api/accounts/:id/fetch-job/start", USER, async (req, reply) => {
+  const accountId = req.params.id;
+  const appId = typeof req.body?.appId === "string" && req.body.appId.trim() ? req.body.appId.trim() : undefined;
+  const source = req.body?.source === "backup" ? "backup" : "live";
+  const kind = req.body?.kind === "creds" ? "creds" : "cookies";
+  const delaySec = readInt(req.body?.delaySec, defaultDelaySec());
+  if (delaySec === null || delaySec < config.backup.minDelaySec || delaySec > config.backup.maxDelaySec) {
+    reply.code(400);
+    return { error: `Delay must be between ${config.backup.minDelaySec} and ${config.backup.maxDelaySec} seconds` };
+  }
+  const dailyCap = readInt(req.body?.dailyCap, defaultDailyCap());
+  if (dailyCap === null || dailyCap < config.backup.minAppDailyCap || dailyCap > config.backup.maxAppDailyCap) {
+    reply.code(400);
+    return {
+      error: `Daily cap must be between ${config.backup.minAppDailyCap} and ${config.backup.maxAppDailyCap} per app per 24 hours`,
+    };
+  }
+  const res = startBackup({ accountId, appId, source, kind, delaySec, dailyCap });
+  if (!res.ok) {
+    reply.code(res.error.includes("already running") ? 409 : 400);
+    return { error: res.error };
+  }
+  logAccess(req, "backup", {
+    ok: true,
+    accountId,
+    itemId: appId,
+    message: `Fetch-all (${kind}, ${source}) started: ${res.job.totalItems} item(s), ${delaySec}s delay`,
+  });
+  return { ok: true, job: res.job };
+});
+
+app.post<{ Params: { id: string } }>("/api/accounts/:id/fetch-job/cancel", USER, async (req, reply) => {
+  const current = getBackupJob();
+  if (!current || current.status !== "running") {
+    reply.code(409);
+    return { error: "No fetch job is running" };
+  }
+  if (req.user!.role !== "admin" && current.scopeAccountId && current.scopeAccountId !== req.params.id) {
+    reply.code(403);
+    return { error: "Cannot cancel a job for another account" };
+  }
+  if (req.user!.role !== "admin" && !current.scopeAccountId) {
+    reply.code(403);
+    return { error: "Admin access required to cancel a global backup job" };
+  }
+  cancelBackup();
+  logAccess(req, "backup", { ok: true, accountId: req.params.id, message: "Fetch-all worker job cancelled" });
+  return { ok: true };
+});
+
 /** Unduh bundel semua cookie app yang sudah tersimpan (tanpa memanggil provider). */
 app.get("/api/backup/apps.json", async (req, reply) => {
   const bundle = buildAppsBundle();
@@ -905,7 +994,7 @@ async function retryOnAuthError<T extends { ok: boolean; error?: string }>(
   run: (token: string) => Promise<T>,
 ): Promise<T> {
   let res = await run(token);
-  if (!res.ok && /status (401|403)\b/.test(res.error ?? "")) {
+  if (!res.ok && /\bstatus 401\b|token.*expired|invalid.*token/i.test(res.error ?? "")) {
     const refreshed = await refreshAccountLocked(accountId, "manual");
     if (refreshed.ok) {
       const next = latestCookies(accountId)?.find((c) => c.name === "accessToken")?.value;
@@ -913,6 +1002,14 @@ async function retryOnAuthError<T extends { ok: boolean; error?: string }>(
     }
   }
   return res;
+}
+
+function upstreamErrorStatus(err?: string): number {
+  if (!err) return 502;
+  if (/\bstatus 429\b|rate.?limit|too many/i.test(err)) return 429;
+  if (/\bstatus 403\b/i.test(err)) return 403;
+  if (/\bstatus 400\b/i.test(err)) return 400;
+  return 502;
 }
 
 /**
@@ -947,7 +1044,7 @@ app.post<{ Params: { id: string; itemId: string } }>("/api/accounts/:id/items/:i
     markItemFetch(accountId, itemId, { error: res.error });
     logRun(accountId, "item-fetch", false, `${itemLabel}: ${res.error}`, Date.now() - t0);
     logGet(false, res.error);
-    reply.code(502);
+    reply.code(upstreamErrorStatus(res.error));
     return { error: res.error };
   }
   saveItemCookies(accountId, itemId, res.cookies);
@@ -986,7 +1083,7 @@ app.post<{ Params: { id: string; itemId: string } }>("/api/accounts/:id/items/:i
     markItemCredsFetch(accountId, itemId, { error: res.error });
     logRun(accountId, "item-fetch", false, `${itemLabel}: ${res.error}`, Date.now() - t0);
     logGet(false, res.error);
-    reply.code(502);
+    reply.code(upstreamErrorStatus(res.error));
     return { error: res.error };
   }
   saveItemCreds(accountId, itemId, { url: res.url, username: res.username, password: res.password });

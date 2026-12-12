@@ -7,7 +7,7 @@ import { Switch } from "@/components/ui/switch";
 import { Progress } from "@/components/ui/progress";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import { Check, ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Eye, EyeOff, FileText, RefreshCw, Square, Upload } from "lucide-react";
-import { api, copyCookiesJson, type AppDto, type CatalogSource, type CredsDto, type ItemDto, type ListAccountDto, type TurnitinItemDto, type TurnitinStatusDto } from "@/lib/api";
+import { api, copyCookiesJson, type AppDto, type BackupJobDto, type CatalogSource, type CredsDto, type FetchJobKind, type ItemDto, type ListAccountDto, type TurnitinItemDto, type TurnitinStatusDto } from "@/lib/api";
 import { EmptyState, ResultCount, SearchField, SegmentedFilter, type FilterOption } from "@/components/filters";
 import { Pagination } from "@/components/Pagination";
 import { cn, plural } from "@/lib/utils";
@@ -460,13 +460,13 @@ export function AppsExplorer({
   const [busyApp, setBusyApp] = useState(false);
   const [creds, setCreds] = useState<Record<string, CredsDto>>({});
   const [hasFetchedList, setHasFetchedList] = useState(false);
-  const [bulkDelaySec, setBulkDelaySec] = useState<"0" | "1" | "2" | "5">("1");
-  const [bulkFetch, setBulkFetch] = useState<{ scope: "all" | "app" | "creds"; done: number; total: number } | null>(null);
-  const bulkCancelRef = useRef(false);
+  const [fetchJob, setFetchJob] = useState<BackupJobDto | null>(null);
+  const [serverDelaySec, setServerDelaySec] = useState(30);
+  const [jobBusy, setJobBusy] = useState(false);
+  const [clockTick, setClockTick] = useState(() => Math.floor(Date.now() / 1000));
+  const lastJobRef = useRef<{ id: string; status: string; completed: number } | null>(null);
 
   useEffect(() => {
-    bulkCancelRef.current = true;
-    setBulkFetch(null);
     setApps(null);
     setBackupApps(null);
     setSelectedApp(null);
@@ -475,9 +475,6 @@ export function AppsExplorer({
       setApps(live);
       setBackupApps(backup);
     });
-    return () => {
-      bulkCancelRef.current = true;
-    };
   }, [accountId]);
 
   useEffect(() => {
@@ -506,10 +503,10 @@ export function AppsExplorer({
 
   useEffect(() => setItemPage(1), [itemSearch, itemState]);
 
-  async function reloadItems() {
+  const reloadItems = useCallback(async () => {
     if (!selectedApp) return;
     setItems(await api.items(accountId, selectedApp.appId, selectedSource));
-  }
+  }, [accountId, selectedApp, selectedSource]);
 
   async function handleGet(itemId: string) {
     setBusyItem(itemId);
@@ -603,137 +600,87 @@ export function AppsExplorer({
     [sourceApps],
   );
 
-  async function runBulkItems(
-    scope: "all" | "app" | "creds",
-    targets: string[],
-    noun: string,
-    runOne: (itemId: string) => Promise<void>,
-    onAfter?: () => Promise<void>,
-  ) {
-    if (targets.length === 0) {
-      toast.success(`All ${noun} already fetched`);
-      return;
-    }
-    let ok = 0;
-    let fail = 0;
-    let consecutiveFail = 0;
-    let stopReason: string | null = null;
-    let firstErr: string | null = null;
-    const delayMs = Number(bulkDelaySec) * 1000;
-    setBulkFetch({ scope, done: 0, total: targets.length });
+  const jobRunning = fetchJob?.status === "running";
+  const jobForThisAccount = !!fetchJob && (!fetchJob.scopeAccountId || fetchJob.scopeAccountId === accountId);
+  const thisRunning = jobRunning && jobForThisAccount;
+  const otherRunning = jobRunning && !jobForThisAccount;
 
-    for (let i = 0; i < targets.length; i++) {
-      if (bulkCancelRef.current) break;
-      if (i > 0 && delayMs > 0) {
-        await new Promise<void>((resolve) => window.setTimeout(resolve, delayMs));
-        if (bulkCancelRef.current) break;
+  const syncFetchJob = useCallback(async () => {
+    try {
+      const res = await api.fetchJob(accountId);
+      setServerDelaySec(res.delaySec);
+      setFetchJob(res.job);
+      const prev = lastJobRef.current;
+      const cur = res.job;
+      if (cur) {
+        const sameJob = prev?.id === cur.id;
+        if (sameJob && cur.completed !== prev.completed) {
+          void reloadItems();
+        }
+        if (sameJob && prev.status === "running" && cur.status !== "running") {
+          void reloadItems();
+          const summary = `${cur.fetched} fetched, ${cur.existing} existing, ${cur.failed} failed`;
+          if (cur.status === "cancelled") {
+            toast.error("Fetch stopped", summary);
+          } else if (cur.error || cur.failed > 0) {
+            toast.error(cur.error ?? "Fetch finished with errors", summary);
+          } else {
+            toast.success("Fetch complete", plural(cur.fetched, "item"));
+          }
+        }
+        lastJobRef.current = { id: cur.id, status: cur.status, completed: cur.completed };
+      } else {
+        lastJobRef.current = null;
       }
+    } catch {
+      // Ignore transient poll errors; next tick retries.
+    }
+  }, [accountId, reloadItems]);
+
+  useEffect(() => {
+    void syncFetchJob();
+  }, [syncFetchJob]);
+
+  useEffect(() => {
+    if (!jobRunning) return;
+    const poll = window.setInterval(() => void syncFetchJob(), 2000);
+    const sec = window.setInterval(() => setClockTick(Math.floor(Date.now() / 1000)), 1000);
+    return () => {
+      window.clearInterval(poll);
+      window.clearInterval(sec);
+    };
+  }, [jobRunning, syncFetchJob]);
+
+  async function toggleServerFetchJob(opts: { appId?: string; source: CatalogSource; kind: FetchJobKind }) {
+    if (thisRunning) {
+      setJobBusy(true);
       try {
-        await runOne(targets[i]!);
-        ok++;
-        consecutiveFail = 0;
+        await api.cancelFetchJob(accountId);
+        await syncFetchJob();
       } catch (e) {
-        const msg = (e as Error).message;
-        fail++;
-        consecutiveFail++;
-        firstErr ??= msg;
-        if (/\b429\b|rate.?limit|too many/i.test(msg)) {
-          stopReason = "Rate limited (429)";
-          break;
-        }
-        if (consecutiveFail >= 3) {
-          stopReason = `Stopped after 3 consecutive errors (${firstErr})`;
-          break;
-        }
+        toast.error("Could not stop fetch job", (e as Error).message);
+      } finally {
+        setJobBusy(false);
       }
-      if (!bulkCancelRef.current) setBulkFetch({ scope, done: i + 1, total: targets.length });
-    }
-    if (onAfter) await onAfter();
-    if (bulkCancelRef.current) {
-      toast.error("Fetch stopped", `${ok} fetched, ${fail} failed`);
-    } else if (stopReason) {
-      toast.error(stopReason, `${ok} fetched, ${fail} failed`);
-    } else if (fail > 0) {
-      toast.error("Fetch finished with errors", `${ok} fetched, ${fail} failed${firstErr ? ` (${firstErr})` : ""}`);
-    } else {
-      toast.success(`All ${noun} fetched`, plural(ok, "item"));
-    }
-  }
-
-  async function handleFetchAllCookies() {
-    if (bulkFetch) {
-      bulkCancelRef.current = true;
       return;
     }
-    if (cookieApps.length === 0) return;
-    bulkCancelRef.current = false;
-    setBulkFetch({ scope: "all", done: 0, total: 0 });
+    setJobBusy(true);
     try {
-      const targets: string[] = [];
-      for (const app of cookieApps) {
-        if (bulkCancelRef.current) break;
-        const list = await api.items(accountId, app.appId, activeSource);
-        for (const it of list) {
-          if (it.lastCookieCount == null) targets.push(it.itemId);
-        }
-      }
-      if (bulkCancelRef.current) return;
-      await runBulkItems("all", targets, "cookies", async (itemId) => {
-        await api.fetchItemCookies(accountId, itemId);
-      });
+      const { job } = await api.startFetchJob(accountId, opts);
+      lastJobRef.current = { id: job.id, status: job.status, completed: job.completed };
+      setFetchJob(job);
+      toast.success("Background fetch started", `${job.totalItems} item(s) · ${job.delaySec}s worker delay`);
     } catch (e) {
-      toast.error("Could not fetch all cookies", (e as Error).message);
+      toast.error("Could not start fetch job", (e as Error).message);
     } finally {
-      setBulkFetch(null);
+      setJobBusy(false);
     }
   }
 
-  async function handleFetchAppCookies() {
-    if (bulkFetch) {
-      bulkCancelRef.current = true;
-      return;
-    }
-    if (!selectedApp || !items) return;
-    bulkCancelRef.current = false;
-    const targets = items.filter((it) => it.lastCookieCount == null).map((it) => it.itemId);
-    try {
-      await runBulkItems(
-        "app",
-        targets,
-        "cookies",
-        async (itemId) => {
-          await api.fetchItemCookies(accountId, itemId);
-        },
-        reloadItems,
-      );
-    } finally {
-      setBulkFetch(null);
-    }
-  }
-
-  async function handleFetchAppCreds() {
-    if (bulkFetch) {
-      bulkCancelRef.current = true;
-      return;
-    }
-    if (!selectedApp || !items) return;
-    bulkCancelRef.current = false;
-    const targets = items.filter((it) => !it.hasCreds).map((it) => it.itemId);
-    try {
-      await runBulkItems(
-        "creds",
-        targets,
-        "credentials",
-        async (itemId) => {
-          const res = await api.fetchItemCreds(accountId, itemId);
-          setCreds((c) => ({ ...c, [itemId]: res }));
-        },
-        reloadItems,
-      );
-    } finally {
-      setBulkFetch(null);
-    }
-  }
+  const secondsLeft = thisRunning && fetchJob?.nextRunAt ? Math.max(0, fetchJob.nextRunAt - clockTick) : null;
+  const thisAppJobRunning =
+    thisRunning && (!fetchJob?.scopeAppId || (selectedApp != null && fetchJob.scopeAppId === selectedApp.appId));
+  const jobPercent = fetchJob && fetchJob.totalItems ? Math.round((fetchJob.completed / fetchJob.totalItems) * 100) : 0;
 
   // ---- daftar app ----
   const categories = useMemo(() => {
@@ -836,38 +783,29 @@ export function AppsExplorer({
                     </Button>
                   )}
                   {items && items.length > 0 && (
-                    <>
-                      <Select value={bulkDelaySec} onValueChange={(v) => setBulkDelaySec(v as "0" | "1" | "2" | "5")} disabled={!!bulkFetch}>
-                        <SelectTrigger size="sm" aria-label="Delay between fetches" className="w-20">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="0">0s delay</SelectItem>
-                          <SelectItem value="1">1s delay</SelectItem>
-                          <SelectItem value="2">2s delay</SelectItem>
-                          <SelectItem value="5">5s delay</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      <Button
-                        size="sm"
-                        variant={bulkFetch?.scope === "app" ? "destructive" : "secondary"}
-                        disabled={!!bulkFetch && bulkFetch.scope !== "app"}
-                        onClick={() => void handleFetchAppCookies()}
-                        title={bulkFetch?.scope === "app" ? "Stop fetching" : "Fetch all unfetched cookie slots for this app"}
-                      >
-                        {bulkFetch?.scope === "app" ? (
-                          <>
-                            <Square className="size-3.5" />
-                            {`Stop (${bulkFetch.done}/${bulkFetch.total})`}
-                          </>
-                        ) : (
-                          <>
-                            <RefreshCw className="size-3.5" />
-                            Fetch all
-                          </>
-                        )}
-                      </Button>
-                    </>
+                    <Button
+                      size="sm"
+                      variant={thisAppJobRunning && fetchJob?.kind !== "creds" ? "destructive" : "secondary"}
+                      disabled={jobBusy || otherRunning || (thisRunning && !thisAppJobRunning)}
+                      onClick={() => void toggleServerFetchJob({ appId: selectedApp.appId, source: selectedSource, kind: "cookies" })}
+                      title={
+                        thisAppJobRunning
+                          ? "Stop background fetch job"
+                          : `Fetch unfetched cookie slots in background (${serverDelaySec}s worker delay)`
+                      }
+                    >
+                      {thisAppJobRunning && fetchJob?.kind !== "creds" ? (
+                        <>
+                          <Square className="size-3.5" />
+                          {`Stop (${fetchJob.completed}/${fetchJob.totalItems}${secondsLeft ? ` · ${secondsLeft}s` : ""})`}
+                        </>
+                      ) : (
+                        <>
+                          <RefreshCw className="size-3.5" />
+                          {`Fetch all (${serverDelaySec}s)`}
+                        </>
+                      )}
+                    </Button>
                   )}
                 </>
               )}
@@ -898,38 +836,29 @@ export function AppsExplorer({
                 </>
               )}
               {isPerItemCredsApp(selectedApp) && items && items.length > 0 && (
-                <>
-                  <Select value={bulkDelaySec} onValueChange={(v) => setBulkDelaySec(v as "0" | "1" | "2" | "5")} disabled={!!bulkFetch}>
-                    <SelectTrigger size="sm" aria-label="Delay between fetches" className="w-20">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="0">0s delay</SelectItem>
-                      <SelectItem value="1">1s delay</SelectItem>
-                      <SelectItem value="2">2s delay</SelectItem>
-                      <SelectItem value="5">5s delay</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Button
-                    size="sm"
-                    variant={bulkFetch?.scope === "creds" ? "destructive" : "secondary"}
-                    disabled={!!bulkFetch && bulkFetch.scope !== "creds"}
-                    onClick={() => void handleFetchAppCreds()}
-                    title={bulkFetch?.scope === "creds" ? "Stop fetching" : "Fetch all unfetched credentials for this app"}
-                  >
-                    {bulkFetch?.scope === "creds" ? (
-                      <>
-                        <Square className="size-3.5" />
-                        {`Stop (${bulkFetch.done}/${bulkFetch.total})`}
-                      </>
-                    ) : (
-                      <>
-                        <RefreshCw className="size-3.5" />
-                        Fetch all
-                      </>
-                    )}
-                  </Button>
-                </>
+                <Button
+                  size="sm"
+                  variant={thisAppJobRunning && fetchJob?.kind === "creds" ? "destructive" : "secondary"}
+                  disabled={jobBusy || otherRunning || (thisRunning && !thisAppJobRunning)}
+                  onClick={() => void toggleServerFetchJob({ appId: selectedApp.appId, source: selectedSource, kind: "creds" })}
+                  title={
+                    thisAppJobRunning
+                      ? "Stop background fetch job"
+                      : `Fetch unfetched credentials in background (${serverDelaySec}s worker delay)`
+                  }
+                >
+                  {thisAppJobRunning && fetchJob?.kind === "creds" ? (
+                    <>
+                      <Square className="size-3.5" />
+                      {`Stop (${fetchJob.completed}/${fetchJob.totalItems}${secondsLeft ? ` · ${secondsLeft}s` : ""})`}
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw className="size-3.5" />
+                      {`Fetch all (${serverDelaySec}s)`}
+                    </>
+                  )}
+                </Button>
               )}
               {isAccountListApp(selectedApp) && (
                 <Button variant="secondary" disabled={busyApp} onClick={() => void handleGetListAccounts()}>
@@ -954,6 +883,19 @@ export function AppsExplorer({
             <TurnitinPanel accountId={accountId} />
           ) : (
             <>
+              {thisAppJobRunning && fetchJob && (
+                <div className="flex flex-col gap-2 rounded-lg border border-border/70 bg-muted/40 p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-foreground">
+                      Worker running: {fetchJob.currentItemName ?? "Preparing…"}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {fetchJob.fetched} fetched · {fetchJob.failed} failed{secondsLeft ? ` · next in ${secondsLeft}s` : ""}
+                    </span>
+                  </div>
+                  <Progress value={jobPercent} />
+                </div>
+              )}
               {hasNote(selectedApp.note) && (
                 <div
                   className="rounded-lg bg-warning/60 px-3 py-2 text-xs text-warning-foreground [&_p]:m-0"
@@ -1134,38 +1076,29 @@ export function AppsExplorer({
             <CardDescription>The list updates after each sign-in. Pick an app to fetch its cookies or login details.</CardDescription>
           </div>
           {cookieApps.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              <Select value={bulkDelaySec} onValueChange={(v) => setBulkDelaySec(v as "0" | "1" | "2" | "5")} disabled={!!bulkFetch}>
-                <SelectTrigger size="sm" aria-label="Delay between fetches" className="w-24">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="0">0s delay</SelectItem>
-                  <SelectItem value="1">1s delay</SelectItem>
-                  <SelectItem value="2">2s delay</SelectItem>
-                  <SelectItem value="5">5s delay</SelectItem>
-                </SelectContent>
-              </Select>
-              <Button
-                size="sm"
-                variant={bulkFetch?.scope === "all" ? "destructive" : "secondary"}
-                disabled={!!bulkFetch && bulkFetch.scope !== "all"}
-                onClick={() => void handleFetchAllCookies()}
-                title={bulkFetch ? "Stop fetching cookies" : "Fetch unfetched cookies across all cookie apps sequentially"}
-              >
-                {bulkFetch?.scope === "all" ? (
-                  <>
-                    <Square className="size-3.5" />
-                    {bulkFetch.total > 0 ? `Stop (${bulkFetch.done}/${bulkFetch.total})` : "Loading…"}
-                  </>
-                ) : (
-                  <>
-                    <RefreshCw className="size-3.5" />
-                    Fetch all cookies
-                  </>
-                )}
-              </Button>
-            </div>
+            <Button
+              size="sm"
+              variant={thisRunning && !fetchJob?.scopeAppId && fetchJob?.kind !== "creds" ? "destructive" : "secondary"}
+              disabled={jobBusy || otherRunning || (thisRunning && !!fetchJob?.scopeAppId)}
+              onClick={() => void toggleServerFetchJob({ source: activeSource, kind: "cookies" })}
+              title={
+                thisRunning
+                  ? "Stop background fetch job"
+                  : `Fetch unfetched cookies across all cookie apps in background (${serverDelaySec}s worker delay)`
+              }
+            >
+              {thisRunning && !fetchJob?.scopeAppId ? (
+                <>
+                  <Square className="size-3.5" />
+                  {`Stop (${fetchJob.completed}/${fetchJob.totalItems}${secondsLeft ? ` · ${secondsLeft}s` : ""})`}
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="size-3.5" />
+                  {`Fetch all cookies (${serverDelaySec}s)`}
+                </>
+              )}
+            </Button>
           )}
         </div>
         <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_11rem_9.5rem]">
@@ -1208,6 +1141,20 @@ export function AppsExplorer({
         />
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
+        {thisRunning && fetchJob && (
+          <div className="flex flex-col gap-2 rounded-lg border border-border/70 bg-muted/40 p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                Worker: {fetchJob.currentAppName ? `${fetchJob.currentAppName} · ` : ""}{fetchJob.currentItemName ?? "Preparing…"}
+              </span>
+              <span className="text-muted-foreground">
+                {fetchJob.completed}/{fetchJob.totalItems} · {fetchJob.fetched} fetched · {fetchJob.failed} failed
+                {secondsLeft ? ` · next in ${secondsLeft}s` : ""}
+              </span>
+            </div>
+            <Progress value={jobPercent} />
+          </div>
+        )}
         {sourceApps === null ? (
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {Array.from({ length: 6 }, (_, i) => (
