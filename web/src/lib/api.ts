@@ -90,6 +90,8 @@ export interface BackupStatusDto {
   preview: BackupPreviewDto;
 }
 
+export type CatalogSource = "live" | "backup";
+
 export interface AppDto {
   appId: string;
   name: string;
@@ -100,6 +102,23 @@ export interface AppDto {
   note: string | null;
   isDesktopOnly: boolean;
   itemCount: number;
+  hiddenInLive?: boolean;
+}
+
+export interface AppSearchHitDto {
+  accountId: string;
+  accountLabel: string;
+  accountStatus: string;
+  appId: string;
+  name: string;
+  category: string | null;
+  targetType: string | null;
+  logo: string | null;
+  url: string | null;
+  itemCount: number;
+  fetchedCookieCount: number;
+  fetchedCredsCount: number;
+  hiddenInLive: boolean;
 }
 
 export interface ItemDto {
@@ -112,6 +131,7 @@ export interface ItemDto {
   lastCredsFetchedAt: number | null;
   lastCredsError: string | null;
   hasCreds: boolean;
+  hiddenInLive?: boolean;
 }
 
 export interface CredsDto {
@@ -353,8 +373,17 @@ export const api = {
     }),
   cancelBackup: () => req<{ ok: true }>("/api/backup/apps/cancel", { method: "POST", body: "{}" }),
   backupUrl: () => "/api/backup/apps.json",
-  apps: (accountId: string) => req<AppDto[]>(`/api/accounts/${accountId}/apps`),
-  items: (accountId: string, appId: string) => req<ItemDto[]>(`/api/accounts/${accountId}/apps/${encodeURIComponent(appId)}/items`),
+  apps: (accountId: string, source: CatalogSource = "live") =>
+    req<AppDto[]>(`/api/accounts/${accountId}/apps${source === "backup" ? "?source=backup" : ""}`),
+  searchApps: (q: string, onlyFetched: boolean) => {
+    const qs = new URLSearchParams();
+    if (q.trim()) qs.set("q", q.trim());
+    if (onlyFetched) qs.set("onlyFetched", "1");
+    const s = qs.toString();
+    return req<AppSearchHitDto[]>(`/api/apps/search${s ? `?${s}` : ""}`);
+  },
+  items: (accountId: string, appId: string, source: CatalogSource = "live") =>
+    req<ItemDto[]>(`/api/accounts/${accountId}/apps/${encodeURIComponent(appId)}/items${source === "backup" ? "?source=backup" : ""}`),
   fetchItemCookies: (accountId: string, itemId: string) =>
     req<{ ok: true; cookieCount: number }>(`/api/accounts/${accountId}/items/${encodeURIComponent(itemId)}/fetch`, { method: "POST", body: "{}" }),
   fetchItemCreds: (accountId: string, itemId: string) =>
@@ -430,6 +459,10 @@ export const api = {
     ),
   cookiesUrl: (accountId: string) => `/api/accounts/${accountId}/cookies.json`,
   itemCookiesUrl: (accountId: string, itemId: string) => `/api/accounts/${accountId}/items/${encodeURIComponent(itemId)}/cookies.json`,
+  appCookiesUrl: (accountId: string, appId: string, source: CatalogSource = "live") =>
+    `/api/accounts/${encodeURIComponent(accountId)}/apps/${encodeURIComponent(appId)}/cookies.json${source === "backup" ? "?source=backup" : ""}`,
+  appCredsExportUrl: (accountId: string, appId: string, format: "json" | "csv", source: CatalogSource = "live") =>
+    `/api/accounts/${encodeURIComponent(accountId)}/apps/${encodeURIComponent(appId)}/creds-export?format=${format}${source === "backup" ? "&source=backup" : ""}`,
 };
 
 async function writeClipboard(text: string) {

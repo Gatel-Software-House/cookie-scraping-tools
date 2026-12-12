@@ -457,9 +457,9 @@ export function buildAppsBundle(): AppsBackupBundle {
 
   for (const account of listAccounts()) {
     const apps: AppBundleApp[] = [];
-    for (const app of listPortalApps(account.id)) {
+    for (const app of listPortalApps(account.id, "backup")) {
       const items: AppBundleItem[] = [];
-      for (const item of listPortalItems(account.id, app.app_id)) {
+      for (const item of listPortalItems(account.id, app.app_id, "backup")) {
         try {
           const snap = latestItemSnapshot(account.id, item.item_id);
           if (!snap) continue;

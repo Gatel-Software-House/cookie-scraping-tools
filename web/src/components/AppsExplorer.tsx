@@ -6,8 +6,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Progress } from "@/components/ui/progress";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
-import { Check, ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Eye, EyeOff, FileText, RefreshCw, Upload } from "lucide-react";
-import { api, copyCookiesJson, type AppDto, type CredsDto, type ItemDto, type ListAccountDto, type TurnitinItemDto, type TurnitinStatusDto } from "@/lib/api";
+import { Check, ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Eye, EyeOff, FileText, RefreshCw, Square, Upload } from "lucide-react";
+import { api, copyCookiesJson, type AppDto, type CatalogSource, type CredsDto, type ItemDto, type ListAccountDto, type TurnitinItemDto, type TurnitinStatusDto } from "@/lib/api";
 import { EmptyState, ResultCount, SearchField, SegmentedFilter, type FilterOption } from "@/components/filters";
 import { Pagination } from "@/components/Pagination";
 import { cn, plural } from "@/lib/utils";
@@ -409,14 +409,14 @@ function TurnitinPanel({ accountId }: { accountId: string }) {
   );
 }
 
-type AppKind = "all" | "cookies" | "creds" | "link" | "turnitin";
+type AppKind = "all" | "cookies" | "creds" | "link" | "turnitin" | "backup";
 type ItemState = "all" | "fetched" | "never" | "error";
 type AppSort = "name" | "items";
 
-const kindOf = (app: AppDto): Exclude<AppKind, "all"> =>
+const kindOf = (app: AppDto): Exclude<AppKind, "all" | "backup"> =>
   isTurnitinApp(app) ? "turnitin" : app.targetType === "cookies" ? "cookies" : showsCreds(app) ? "creds" : "link";
 
-const KIND_LABEL: Record<Exclude<AppKind, "all">, string> = {
+const KIND_LABEL: Record<Exclude<AppKind, "all" | "backup">, string> = {
   cookies: "Cookies",
   creds: "Login details",
   link: "Links only",
@@ -430,10 +430,22 @@ const hasNote = (html: string | null) => !!html && html.replace(/<[^>]*>/g, "").
 const ALL_CATEGORIES = "__all__";
 
 /** Katalog app + item/slot 1 akun -- cari, filter, pilih app, pilih item, Get cookie, download. */
-export function AppsExplorer({ accountId }: { accountId: string }) {
+export function AppsExplorer({
+  accountId,
+  initialAppId,
+  initialAppSource,
+  onInitialAppConsumed,
+}: {
+  accountId: string;
+  initialAppId?: string | null;
+  initialAppSource?: CatalogSource;
+  onInitialAppConsumed?: () => void;
+}) {
   const isAdmin = useIsAdmin();
   const [apps, setApps] = useState<AppDto[] | null>(null);
+  const [backupApps, setBackupApps] = useState<AppDto[] | null>(null);
   const [selectedApp, setSelectedApp] = useState<AppDto | null>(null);
+  const [selectedSource, setSelectedSource] = useState<CatalogSource>("live");
   const [items, setItems] = useState<ItemDto[] | null>(null);
   const [appSearch, setAppSearch] = useState("");
   const [appKind, setAppKind] = useState<AppKind>("all");
@@ -448,12 +460,39 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
   const [busyApp, setBusyApp] = useState(false);
   const [creds, setCreds] = useState<Record<string, CredsDto>>({});
   const [hasFetchedList, setHasFetchedList] = useState(false);
+  const [bulkDelaySec, setBulkDelaySec] = useState<"0" | "1" | "2" | "5">("1");
+  const [bulkFetch, setBulkFetch] = useState<{ scope: "all" | "app" | "creds"; done: number; total: number } | null>(null);
+  const bulkCancelRef = useRef(false);
 
   useEffect(() => {
+    bulkCancelRef.current = true;
+    setBulkFetch(null);
     setApps(null);
+    setBackupApps(null);
     setSelectedApp(null);
-    void api.apps(accountId).then(setApps);
+    setSelectedSource("live");
+    void Promise.all([api.apps(accountId, "live"), api.apps(accountId, "backup")]).then(([live, backup]) => {
+      setApps(live);
+      setBackupApps(backup);
+    });
+    return () => {
+      bulkCancelRef.current = true;
+    };
   }, [accountId]);
+
+  useEffect(() => {
+    if (!initialAppId) return;
+    const src: CatalogSource = initialAppSource ?? "live";
+    const pool = src === "backup" ? backupApps : apps;
+    if (!pool) return;
+    const match = pool.find((a) => a.appId === initialAppId) ?? backupApps?.find((a) => a.appId === initialAppId) ?? null;
+    if (match) {
+      setSelectedSource(src === "backup" || !apps?.some((a) => a.appId === initialAppId) ? "backup" : "live");
+      if (src === "backup") setAppKind("backup");
+      setSelectedApp(match);
+    }
+    onInitialAppConsumed?.();
+  }, [initialAppId, initialAppSource, apps, backupApps, onInitialAppConsumed]);
 
   useEffect(() => {
     setItems(null);
@@ -462,14 +501,14 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
     setItemSearch("");
     setItemState("all");
     setItemPage(1);
-    if (selectedApp) void api.items(accountId, selectedApp.appId).then(setItems);
-  }, [accountId, selectedApp]);
+    if (selectedApp) void api.items(accountId, selectedApp.appId, selectedSource).then(setItems);
+  }, [accountId, selectedApp, selectedSource]);
 
   useEffect(() => setItemPage(1), [itemSearch, itemState]);
 
   async function reloadItems() {
     if (!selectedApp) return;
-    setItems(await api.items(accountId, selectedApp.appId));
+    setItems(await api.items(accountId, selectedApp.appId, selectedSource));
   }
 
   async function handleGet(itemId: string) {
@@ -556,27 +595,173 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
     }
   }
 
+  const activeSource: CatalogSource = appKind === "backup" ? "backup" : "live";
+  const sourceApps = activeSource === "backup" ? backupApps : apps;
+
+  const cookieApps = useMemo(
+    () => (sourceApps ?? []).filter((a) => a.targetType === "cookies" && a.itemCount > 0),
+    [sourceApps],
+  );
+
+  async function runBulkItems(
+    scope: "all" | "app" | "creds",
+    targets: string[],
+    noun: string,
+    runOne: (itemId: string) => Promise<void>,
+    onAfter?: () => Promise<void>,
+  ) {
+    if (targets.length === 0) {
+      toast.success(`All ${noun} already fetched`);
+      return;
+    }
+    let ok = 0;
+    let fail = 0;
+    let consecutiveFail = 0;
+    let stopReason: string | null = null;
+    let firstErr: string | null = null;
+    const delayMs = Number(bulkDelaySec) * 1000;
+    setBulkFetch({ scope, done: 0, total: targets.length });
+
+    for (let i = 0; i < targets.length; i++) {
+      if (bulkCancelRef.current) break;
+      if (i > 0 && delayMs > 0) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, delayMs));
+        if (bulkCancelRef.current) break;
+      }
+      try {
+        await runOne(targets[i]!);
+        ok++;
+        consecutiveFail = 0;
+      } catch (e) {
+        const msg = (e as Error).message;
+        fail++;
+        consecutiveFail++;
+        firstErr ??= msg;
+        if (/\b429\b|rate.?limit|too many/i.test(msg)) {
+          stopReason = "Rate limited (429)";
+          break;
+        }
+        if (consecutiveFail >= 3) {
+          stopReason = `Stopped after 3 consecutive errors (${firstErr})`;
+          break;
+        }
+      }
+      if (!bulkCancelRef.current) setBulkFetch({ scope, done: i + 1, total: targets.length });
+    }
+    if (onAfter) await onAfter();
+    if (bulkCancelRef.current) {
+      toast.error("Fetch stopped", `${ok} fetched, ${fail} failed`);
+    } else if (stopReason) {
+      toast.error(stopReason, `${ok} fetched, ${fail} failed`);
+    } else if (fail > 0) {
+      toast.error("Fetch finished with errors", `${ok} fetched, ${fail} failed${firstErr ? ` (${firstErr})` : ""}`);
+    } else {
+      toast.success(`All ${noun} fetched`, plural(ok, "item"));
+    }
+  }
+
+  async function handleFetchAllCookies() {
+    if (bulkFetch) {
+      bulkCancelRef.current = true;
+      return;
+    }
+    if (cookieApps.length === 0) return;
+    bulkCancelRef.current = false;
+    setBulkFetch({ scope: "all", done: 0, total: 0 });
+    try {
+      const targets: string[] = [];
+      for (const app of cookieApps) {
+        if (bulkCancelRef.current) break;
+        const list = await api.items(accountId, app.appId, activeSource);
+        for (const it of list) {
+          if (it.lastCookieCount == null) targets.push(it.itemId);
+        }
+      }
+      if (bulkCancelRef.current) return;
+      await runBulkItems("all", targets, "cookies", async (itemId) => {
+        await api.fetchItemCookies(accountId, itemId);
+      });
+    } catch (e) {
+      toast.error("Could not fetch all cookies", (e as Error).message);
+    } finally {
+      setBulkFetch(null);
+    }
+  }
+
+  async function handleFetchAppCookies() {
+    if (bulkFetch) {
+      bulkCancelRef.current = true;
+      return;
+    }
+    if (!selectedApp || !items) return;
+    bulkCancelRef.current = false;
+    const targets = items.filter((it) => it.lastCookieCount == null).map((it) => it.itemId);
+    try {
+      await runBulkItems(
+        "app",
+        targets,
+        "cookies",
+        async (itemId) => {
+          await api.fetchItemCookies(accountId, itemId);
+        },
+        reloadItems,
+      );
+    } finally {
+      setBulkFetch(null);
+    }
+  }
+
+  async function handleFetchAppCreds() {
+    if (bulkFetch) {
+      bulkCancelRef.current = true;
+      return;
+    }
+    if (!selectedApp || !items) return;
+    bulkCancelRef.current = false;
+    const targets = items.filter((it) => !it.hasCreds).map((it) => it.itemId);
+    try {
+      await runBulkItems(
+        "creds",
+        targets,
+        "credentials",
+        async (itemId) => {
+          const res = await api.fetchItemCreds(accountId, itemId);
+          setCreds((c) => ({ ...c, [itemId]: res }));
+        },
+        reloadItems,
+      );
+    } finally {
+      setBulkFetch(null);
+    }
+  }
+
   // ---- daftar app ----
   const categories = useMemo(() => {
     const m = new Map<string, number>();
-    for (const a of apps ?? []) if (a.category) m.set(a.category, (m.get(a.category) ?? 0) + 1);
+    for (const a of sourceApps ?? []) if (a.category) m.set(a.category, (m.get(a.category) ?? 0) + 1);
     return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  }, [apps]);
+  }, [sourceApps]);
 
-  // Filter selain jenis lebih dulu, supaya angka di chip jenis mengikuti cari & kategori.
-  const appBase = useMemo(() => {
-    const q = appSearch.trim().toLowerCase();
-    return (apps ?? []).filter(
-      (a) => (category === ALL_CATEGORIES || a.category === category) && (!q || a.name.toLowerCase().includes(q) || (a.category ?? "").toLowerCase().includes(q)),
-    );
-  }, [apps, appSearch, category]);
+  const filterBySearchAndCategory = useCallback(
+    (list: AppDto[] | null) => {
+      const q = appSearch.trim().toLowerCase();
+      return (list ?? []).filter(
+        (a) => (category === ALL_CATEGORIES || a.category === category) && (!q || a.name.toLowerCase().includes(q) || (a.category ?? "").toLowerCase().includes(q)),
+      );
+    },
+    [appSearch, category],
+  );
+
+  const liveBase = useMemo(() => filterBySearchAndCategory(apps), [filterBySearchAndCategory, apps]);
+  const backupBase = useMemo(() => filterBySearchAndCategory(backupApps), [filterBySearchAndCategory, backupApps]);
+  const appBase = appKind === "backup" ? backupBase : liveBase;
 
   const filteredApps = useMemo(() => {
-    const list = appBase.filter((a) => appKind === "all" || kindOf(a) === appKind);
-    return list.sort(appSort === "items" ? (a, b) => b.itemCount - a.itemCount || a.name.localeCompare(b.name) : (a, b) => a.name.localeCompare(b.name));
+    const list = appKind === "backup" ? appBase : appBase.filter((a) => appKind === "all" || kindOf(a) === appKind);
+    return [...list].sort(appSort === "items" ? (a, b) => b.itemCount - a.itemCount || a.name.localeCompare(b.name) : (a, b) => a.name.localeCompare(b.name));
   }, [appBase, appKind, appSort]);
 
-  const countKind = (k: AppKind) => appBase.filter((a) => k === "all" || kindOf(a) === k).length;
+  const countKind = (k: AppKind) => (k === "backup" ? backupBase.length : liveBase.filter((a) => k === "all" || kindOf(a) === k).length);
   const appFiltering = !!appSearch || appKind !== "all" || category !== ALL_CATEGORIES;
   const resetApps = () => {
     setAppSearch("");
@@ -615,8 +800,9 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
           <div className="flex flex-wrap items-center gap-3">
             <AppIcon url={selectedApp.url} logo={selectedApp.logo} name={selectedApp.name} className="size-10" />
             <div className="min-w-0 flex-1">
-              <CardTitle className="flex items-center gap-2 text-lg">
+              <CardTitle className="flex flex-wrap items-center gap-2 text-lg">
                 {selectedApp.name}
+                {selectedApp.hiddenInLive && <Badge variant="secondary">Hidden on portal</Badge>}
                 {selectedApp.url && (
                   <a
                     href={selectedApp.url}
@@ -633,12 +819,125 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
                 {[selectedApp.category, KIND_LABEL[kindOf(selectedApp)], !turnitin && plural(selectedApp.itemCount, "item")].filter(Boolean).join(", ")}
               </CardDescription>
             </div>
-            {isAccountListApp(selectedApp) && (
-              <Button variant="secondary" disabled={busyApp} onClick={() => void handleGetListAccounts()}>
-                <RefreshCw className={`size-4 ${busyApp ? "animate-spin" : ""}`} />
-                {hasFetchedList ? "Refresh accounts" : "Get accounts"}
-              </Button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedApp.targetType === "cookies" && (
+                <>
+                  {items?.some((it) => it.lastCookieCount != null) && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        window.open(api.appCookiesUrl(accountId, selectedApp.appId, selectedSource), "_blank");
+                        toast.success("Download started", `${selectedApp.name} cookies`);
+                      }}
+                    >
+                      <Download className="size-3.5" />
+                      Download all
+                    </Button>
+                  )}
+                  {items && items.length > 0 && (
+                    <>
+                      <Select value={bulkDelaySec} onValueChange={(v) => setBulkDelaySec(v as "0" | "1" | "2" | "5")} disabled={!!bulkFetch}>
+                        <SelectTrigger size="sm" aria-label="Delay between fetches" className="w-20">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="0">0s delay</SelectItem>
+                          <SelectItem value="1">1s delay</SelectItem>
+                          <SelectItem value="2">2s delay</SelectItem>
+                          <SelectItem value="5">5s delay</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Button
+                        size="sm"
+                        variant={bulkFetch?.scope === "app" ? "destructive" : "secondary"}
+                        disabled={!!bulkFetch && bulkFetch.scope !== "app"}
+                        onClick={() => void handleFetchAppCookies()}
+                        title={bulkFetch?.scope === "app" ? "Stop fetching" : "Fetch all unfetched cookie slots for this app"}
+                      >
+                        {bulkFetch?.scope === "app" ? (
+                          <>
+                            <Square className="size-3.5" />
+                            {`Stop (${bulkFetch.done}/${bulkFetch.total})`}
+                          </>
+                        ) : (
+                          <>
+                            <RefreshCw className="size-3.5" />
+                            Fetch all
+                          </>
+                        )}
+                      </Button>
+                    </>
+                  )}
+                </>
+              )}
+              {showsCreds(selectedApp) && items?.some((it) => it.hasCreds) && (
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      window.open(api.appCredsExportUrl(accountId, selectedApp.appId, "json", selectedSource), "_blank");
+                      toast.success("Export started", `${selectedApp.name} JSON`);
+                    }}
+                  >
+                    <Download className="size-3.5" />
+                    JSON
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      window.open(api.appCredsExportUrl(accountId, selectedApp.appId, "csv", selectedSource), "_blank");
+                      toast.success("Export started", `${selectedApp.name} CSV`);
+                    }}
+                  >
+                    <Download className="size-3.5" />
+                    CSV
+                  </Button>
+                </>
+              )}
+              {isPerItemCredsApp(selectedApp) && items && items.length > 0 && (
+                <>
+                  <Select value={bulkDelaySec} onValueChange={(v) => setBulkDelaySec(v as "0" | "1" | "2" | "5")} disabled={!!bulkFetch}>
+                    <SelectTrigger size="sm" aria-label="Delay between fetches" className="w-20">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="0">0s delay</SelectItem>
+                      <SelectItem value="1">1s delay</SelectItem>
+                      <SelectItem value="2">2s delay</SelectItem>
+                      <SelectItem value="5">5s delay</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    size="sm"
+                    variant={bulkFetch?.scope === "creds" ? "destructive" : "secondary"}
+                    disabled={!!bulkFetch && bulkFetch.scope !== "creds"}
+                    onClick={() => void handleFetchAppCreds()}
+                    title={bulkFetch?.scope === "creds" ? "Stop fetching" : "Fetch all unfetched credentials for this app"}
+                  >
+                    {bulkFetch?.scope === "creds" ? (
+                      <>
+                        <Square className="size-3.5" />
+                        {`Stop (${bulkFetch.done}/${bulkFetch.total})`}
+                      </>
+                    ) : (
+                      <>
+                        <RefreshCw className="size-3.5" />
+                        Fetch all
+                      </>
+                    )}
+                  </Button>
+                </>
+              )}
+              {isAccountListApp(selectedApp) && (
+                <Button variant="secondary" disabled={busyApp} onClick={() => void handleGetListAccounts()}>
+                  <RefreshCw className={`size-4 ${busyApp ? "animate-spin" : ""}`} />
+                  {hasFetchedList ? "Refresh accounts" : "Get accounts"}
+                </Button>
+              )}
+            </div>
           </div>
           <CardDescription>
             {turnitin
@@ -723,7 +1022,14 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
                               )}
                             />
                             <div className="min-w-0">
-                              <div className="truncate text-sm font-medium">{item.itemName ?? item.itemId}</div>
+                              <div className="flex items-center gap-1.5 truncate text-sm font-medium">
+                                <span className="truncate">{item.itemName ?? item.itemId}</span>
+                                {item.hiddenInLive && (
+                                  <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[10px]">
+                                    Hidden
+                                  </Badge>
+                                )}
+                              </div>
                               <div className="text-xs text-muted-foreground">
                                 {credsMode
                                   ? item.lastCredsFetchedAt != null
@@ -822,9 +1128,45 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
   return (
     <Card>
       <CardHeader className="grid-cols-[minmax(0,1fr)] gap-3">
-        <div>
-          <CardTitle>Apps</CardTitle>
-          <CardDescription>The list updates after each sign-in. Pick an app to fetch its cookies or login details.</CardDescription>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <CardTitle>Apps</CardTitle>
+            <CardDescription>The list updates after each sign-in. Pick an app to fetch its cookies or login details.</CardDescription>
+          </div>
+          {cookieApps.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={bulkDelaySec} onValueChange={(v) => setBulkDelaySec(v as "0" | "1" | "2" | "5")} disabled={!!bulkFetch}>
+                <SelectTrigger size="sm" aria-label="Delay between fetches" className="w-24">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="0">0s delay</SelectItem>
+                  <SelectItem value="1">1s delay</SelectItem>
+                  <SelectItem value="2">2s delay</SelectItem>
+                  <SelectItem value="5">5s delay</SelectItem>
+                </SelectContent>
+              </Select>
+              <Button
+                size="sm"
+                variant={bulkFetch?.scope === "all" ? "destructive" : "secondary"}
+                disabled={!!bulkFetch && bulkFetch.scope !== "all"}
+                onClick={() => void handleFetchAllCookies()}
+                title={bulkFetch ? "Stop fetching cookies" : "Fetch unfetched cookies across all cookie apps sequentially"}
+              >
+                {bulkFetch?.scope === "all" ? (
+                  <>
+                    <Square className="size-3.5" />
+                    {bulkFetch.total > 0 ? `Stop (${bulkFetch.done}/${bulkFetch.total})` : "Loading…"}
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="size-3.5" />
+                    Fetch all cookies
+                  </>
+                )}
+              </Button>
+            </div>
+          )}
         </div>
         <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_11rem_9.5rem]">
           <SearchField value={appSearch} onChange={setAppSearch} placeholder="Search apps, e.g. Netflix or ChatGPT" />
@@ -861,17 +1203,18 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
             { value: "creds", label: KIND_LABEL.creds, count: countKind("creds") },
             { value: "turnitin", label: KIND_LABEL.turnitin, count: countKind("turnitin") },
             { value: "link", label: KIND_LABEL.link, count: countKind("link") },
+            { value: "backup", label: "Backup", count: countKind("backup") },
           ].filter((o) => o.value === "all" || o.count > 0) as FilterOption<AppKind>[]}
         />
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        {apps === null ? (
+        {sourceApps === null ? (
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {Array.from({ length: 6 }, (_, i) => (
               <Skeleton key={i} className="h-16 w-full" />
             ))}
           </div>
-        ) : apps.length === 0 ? (
+        ) : sourceApps.length === 0 ? (
           <EmptyState title="No apps yet" hint="The app list loads after the account signs in once. Ask an admin to refresh this account." />
         ) : filteredApps.length === 0 ? (
           <EmptyState
@@ -884,7 +1227,7 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
           />
         ) : (
           <>
-            {appFiltering && <ResultCount shown={filteredApps.length} total={apps.length} noun="apps" onReset={resetApps} />}
+            {appFiltering && <ResultCount shown={filteredApps.length} total={(sourceApps ?? []).length} noun="apps" onReset={resetApps} />}
             <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {filteredApps.map((app) => {
                 const k = kindOf(app);
@@ -892,12 +1235,22 @@ export function AppsExplorer({ accountId }: { accountId: string }) {
                   <li key={app.appId}>
                     <button
                       type="button"
-                      onClick={() => setSelectedApp(app)}
+                      onClick={() => {
+                        setSelectedSource(activeSource);
+                        setSelectedApp(app);
+                      }}
                       className="flex h-full w-full items-center gap-3 rounded-xl border border-border bg-card px-3 py-2.5 text-left outline-none transition-colors hover:border-brand/50 hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <AppIcon url={app.url} logo={app.logo} name={app.name} />
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium">{app.name}</div>
+                        <div className="flex items-center gap-1.5 truncate text-sm font-medium">
+                          <span className="truncate">{app.name}</span>
+                          {app.hiddenInLive && (
+                            <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[10px]">
+                              Hidden
+                            </Badge>
+                          )}
+                        </div>
                         <div className="truncate text-xs text-muted-foreground">
                           <span className={cn(k === "link" ? "" : "text-foreground/80")}>{KIND_LABEL[k]}</span>
                           {k !== "turnitin" && `, ${plural(app.itemCount, "item")}`}

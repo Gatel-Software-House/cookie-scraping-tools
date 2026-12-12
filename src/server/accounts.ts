@@ -292,6 +292,23 @@ export function syncPortalApps(accountId: string, apps: PortalAppInput[]) {
         upsertItem.run({ accountId, t, appId: a.appId, itemId: it.itemId, itemName: it.itemName ?? null, url: it.url ?? null });
       }
     }
+    // Clone active catalog before marking missing apps/items inactive so hidden
+    // entries remain accessible under the Backup filter with all metadata.
+    db.prepare(
+      `INSERT INTO portal_app_backups(account_id, app_id, name, category, target_type, logo, url, note, is_desktop_only, cloned_at)
+       SELECT account_id, app_id, name, category, target_type, logo, url, note, is_desktop_only, @t
+       FROM portal_apps WHERE account_id=@accountId AND active=1
+       ON CONFLICT(account_id, app_id) DO UPDATE SET
+         name=excluded.name, category=excluded.category, target_type=excluded.target_type, logo=excluded.logo,
+         url=excluded.url, note=excluded.note, is_desktop_only=excluded.is_desktop_only, cloned_at=excluded.cloned_at`,
+    ).run({ accountId, t });
+    db.prepare(
+      `INSERT INTO portal_item_backups(account_id, app_id, item_id, item_name, url, cloned_at)
+       SELECT account_id, app_id, item_id, item_name, url, @t
+       FROM portal_items WHERE account_id=@accountId AND active=1
+       ON CONFLICT(account_id, item_id) DO UPDATE SET
+         app_id=excluded.app_id, item_name=excluded.item_name, url=excluded.url, cloned_at=excluded.cloned_at`,
+    ).run({ accountId, t });
     if (apps.length) {
       const appIds = apps.map((a) => a.appId);
       const ph = appIds.map(() => "?").join(",");
@@ -315,6 +332,7 @@ export interface PortalAppRow {
   url: string | null;
   note: string | null;
   is_desktop_only: number;
+  hidden_in_live?: number;
 }
 export interface PortalItemRow {
   app_id: string;
@@ -327,22 +345,102 @@ export interface PortalItemRow {
   last_creds_fetched_at: number | null;
   last_creds_error: string | null;
   has_creds: number;
+  hidden_in_live?: number;
 }
 
 const ITEM_COLUMNS = `i.app_id, i.item_id, i.item_name, i.url, i.last_fetched_at, i.last_cookie_count, i.last_error,
   i.last_creds_fetched_at, i.last_creds_error,
   (SELECT 1 FROM item_creds_snapshots c WHERE c.account_id=i.account_id AND c.item_id=i.item_id) AS has_creds`;
 
-export function listPortalApps(accountId: string): PortalAppRow[] {
+export type CatalogSource = "live" | "backup";
+
+export function listPortalApps(accountId: string, source: CatalogSource = "live"): PortalAppRow[] {
+  if (source === "backup") {
+    return db
+      .prepare(
+        `SELECT b.app_id, b.name, b.category, b.target_type, b.logo, b.url, b.note, b.is_desktop_only,
+                CASE WHEN p.app_id IS NULL OR p.active = 0 THEN 1 ELSE 0 END AS hidden_in_live
+         FROM portal_app_backups b
+         LEFT JOIN portal_apps p ON p.account_id = b.account_id AND p.app_id = b.app_id
+         WHERE b.account_id=?
+         ORDER BY b.name`,
+      )
+      .all(accountId) as PortalAppRow[];
+  }
   return db
-    .prepare("SELECT app_id, name, category, target_type, logo, url, note, is_desktop_only FROM portal_apps WHERE account_id=? AND active=1 ORDER BY name")
+    .prepare("SELECT app_id, name, category, target_type, logo, url, note, is_desktop_only, 0 AS hidden_in_live FROM portal_apps WHERE account_id=? AND active=1 ORDER BY name")
     .all(accountId) as PortalAppRow[];
 }
 
+export interface AppSearchHit {
+  accountId: string;
+  accountLabel: string;
+  accountStatus: string;
+  appId: string;
+  name: string;
+  category: string | null;
+  targetType: string | null;
+  logo: string | null;
+  url: string | null;
+  itemCount: number;
+  fetchedCookieCount: number;
+  fetchedCredsCount: number;
+  hiddenInLive: boolean;
+}
+
+/** Cari app lintas semua akun aktif (termasuk backup hasil cloning), beserta jumlah slot siap pakai. */
+export function searchAppsAcrossAccounts(opts: { q?: string; onlyFetched?: boolean; limit?: number } = {}): AppSearchHit[] {
+  const q = (opts.q ?? "").trim().toLowerCase();
+  const limit = Math.min(Math.max(1, opts.limit ?? 60), 200);
+  const where: string[] = ["a.active=1"];
+  const params: unknown[] = [];
+  if (q) {
+    const escaped = q.replace(/[\\%_]/g, "\\$&");
+    const pat = `%${escaped}%`;
+    where.push("(LOWER(b.name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(b.category, '')) LIKE ? ESCAPE '\\')");
+    params.push(pat, pat);
+  }
+  const having = opts.onlyFetched ? "HAVING fetchedCookieCount > 0 OR fetchedCredsCount > 0" : "";
+  const rows = db
+    .prepare(
+      `SELECT
+         a.id AS accountId,
+         a.label AS accountLabel,
+         a.status AS accountStatus,
+         b.app_id AS appId,
+         b.name AS name,
+         b.category AS category,
+         b.target_type AS targetType,
+         b.logo AS logo,
+         b.url AS url,
+         COUNT(ib.item_id) AS itemCount,
+         SUM(CASE WHEN i.last_cookie_count IS NOT NULL THEN 1 ELSE 0 END) AS fetchedCookieCount,
+         SUM(CASE WHEN EXISTS (SELECT 1 FROM item_creds_snapshots c WHERE c.account_id=b.account_id AND c.item_id=ib.item_id) THEN 1 ELSE 0 END) AS fetchedCredsCount,
+         MAX(CASE WHEN p.app_id IS NULL OR p.active = 0 THEN 1 ELSE 0 END) AS hiddenInLive
+       FROM portal_app_backups b
+       JOIN accounts a ON a.id = b.account_id
+       LEFT JOIN portal_apps p ON p.account_id = b.account_id AND p.app_id = b.app_id
+       LEFT JOIN portal_item_backups ib ON ib.account_id = b.account_id AND ib.app_id = b.app_id
+       LEFT JOIN portal_items i ON i.account_id = b.account_id AND i.item_id = ib.item_id
+       WHERE ${where.join(" AND ")}
+       GROUP BY b.account_id, b.app_id
+       ${having}
+       ORDER BY (fetchedCookieCount + fetchedCredsCount) DESC, b.name COLLATE NOCASE ASC, a.sort_order ASC
+       LIMIT ?`,
+    )
+    .all(...params, limit) as (Omit<AppSearchHit, "hiddenInLive"> & { hiddenInLive: number })[];
+  return rows.map((r) => ({ ...r, hiddenInLive: !!r.hiddenInLive }));
+}
+
 export function getPortalApp(accountId: string, appId: string): PortalAppRow | undefined {
-  return db
-    .prepare("SELECT app_id, name, category, target_type, logo, url, note, is_desktop_only FROM portal_apps WHERE account_id=? AND app_id=?")
-    .get(accountId, appId) as PortalAppRow | undefined;
+  return (
+    (db
+      .prepare("SELECT app_id, name, category, target_type, logo, url, note, is_desktop_only FROM portal_apps WHERE account_id=? AND app_id=?")
+      .get(accountId, appId) as PortalAppRow | undefined) ??
+    (db
+      .prepare("SELECT app_id, name, category, target_type, logo, url, note, is_desktop_only FROM portal_app_backups WHERE account_id=? AND app_id=?")
+      .get(accountId, appId) as PortalAppRow | undefined)
+  );
 }
 
 /**
@@ -359,11 +457,31 @@ export function ensurePortalItem(accountId: string, appId: string, item: { itemI
      ON CONFLICT(account_id, item_id) DO UPDATE SET
        item_name=excluded.item_name, url=excluded.url, active=1`,
   ).run({ accountId, appId, t, itemId: item.itemId, itemName: item.itemName, url: item.url });
+  db.prepare(
+    `INSERT INTO portal_item_backups(account_id, app_id, item_id, item_name, url, cloned_at)
+     VALUES (@accountId, @appId, @itemId, @itemName, @url, @t)
+     ON CONFLICT(account_id, item_id) DO UPDATE SET
+       app_id=excluded.app_id, item_name=excluded.item_name, url=excluded.url, cloned_at=excluded.cloned_at`,
+  ).run({ accountId, appId, t, itemId: item.itemId, itemName: item.itemName, url: item.url });
 }
 
-export function listPortalItems(accountId: string, appId: string): PortalItemRow[] {
+export function listPortalItems(accountId: string, appId: string, source: CatalogSource = "live"): PortalItemRow[] {
+  if (source === "backup") {
+    return db
+      .prepare(
+        `SELECT b.app_id, b.item_id, COALESCE(i.item_name, b.item_name) AS item_name, COALESCE(i.url, b.url) AS url,
+                i.last_fetched_at, i.last_cookie_count, i.last_error, i.last_creds_fetched_at, i.last_creds_error,
+                (SELECT 1 FROM item_creds_snapshots c WHERE c.account_id=b.account_id AND c.item_id=b.item_id) AS has_creds,
+                CASE WHEN i.item_id IS NULL OR i.active = 0 THEN 1 ELSE 0 END AS hidden_in_live
+         FROM portal_item_backups b
+         LEFT JOIN portal_items i ON i.account_id=b.account_id AND i.item_id=b.item_id
+         WHERE b.account_id=? AND b.app_id=?
+         ORDER BY item_name`,
+      )
+      .all(accountId, appId) as PortalItemRow[];
+  }
   return db
-    .prepare(`SELECT ${ITEM_COLUMNS} FROM portal_items i WHERE i.account_id=? AND i.app_id=? AND i.active=1 ORDER BY i.item_name`)
+    .prepare(`SELECT ${ITEM_COLUMNS}, 0 AS hidden_in_live FROM portal_items i WHERE i.account_id=? AND i.app_id=? AND i.active=1 ORDER BY i.item_name`)
     .all(accountId, appId) as PortalItemRow[];
 }
 

@@ -175,6 +175,32 @@ CREATE TABLE IF NOT EXISTS users (
   -- "Inactive" di UI (listUsers()).
   expires_at INTEGER
 );
+
+-- Katalog backup hasil cloning sebelum sinkronisasi menonaktifkan app/item
+-- yang di-hide portal, supaya tetap bisa diakses & di-Get/Refresh.
+CREATE TABLE IF NOT EXISTS portal_app_backups (
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  app_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  category TEXT,
+  target_type TEXT,
+  logo TEXT,
+  url TEXT,
+  note TEXT,
+  is_desktop_only INTEGER NOT NULL DEFAULT 0,
+  cloned_at INTEGER NOT NULL,
+  PRIMARY KEY (account_id, app_id)
+);
+CREATE TABLE IF NOT EXISTS portal_item_backups (
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  app_id TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  item_name TEXT,
+  url TEXT,
+  cloned_at INTEGER NOT NULL,
+  PRIMARY KEY (account_id, item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_item_backups_app ON portal_item_backups(account_id, app_id);
 `);
 
 // Kolom tambahan untuk database buatan versi sebelumnya. IMMEDIATE karena web dan
@@ -198,6 +224,12 @@ db.transaction(() => {
   if (!accountCols.some((c) => c.name === "created_at")) db.exec("ALTER TABLE accounts ADD COLUMN created_at INTEGER");
   if (!accountCols.some((c) => c.name === "updated_at")) db.exec("ALTER TABLE accounts ADD COLUMN updated_at INTEGER");
   db.exec("UPDATE accounts SET sort_order=CAST(SUBSTR(id, 5) AS INTEGER) WHERE source='env' AND sort_order=0 AND id GLOB 'acc-[0-9]*'");
+  db.exec(`
+    INSERT OR IGNORE INTO portal_app_backups(account_id, app_id, name, category, target_type, logo, url, note, is_desktop_only, cloned_at)
+    SELECT account_id, app_id, name, category, target_type, logo, url, note, is_desktop_only, last_synced_at FROM portal_apps;
+    INSERT OR IGNORE INTO portal_item_backups(account_id, app_id, item_id, item_name, url, cloned_at)
+    SELECT account_id, app_id, item_id, item_name, url, last_synced_at FROM portal_items;
+  `);
 }).immediate();
 
 export const now = () => Math.floor(Date.now() / 1000);

@@ -58,6 +58,8 @@ import {
   latestItemCreds,
   latestCookies,
   recentRuns,
+  latestItemSnapshot,
+  searchAppsAcrossAccounts,
   recordItemFetch,
   syncAccountsFromEnv,
   updateAccount,
@@ -637,8 +639,9 @@ app.delete<{ Params: { id: string } }>("/api/accounts/:id", async (req, reply) =
 
 
 /** Katalog app (Netflix, Canva, dst). Disinkron otomatis oleh worker, murni metadata. */
-app.get<{ Params: { id: string } }>("/api/accounts/:id/apps", USER, async (req) => {
-  const apps = listPortalApps(req.params.id);
+app.get<{ Params: { id: string }; Querystring: { source?: string } }>("/api/accounts/:id/apps", USER, async (req) => {
+  const source = req.query.source === "backup" ? "backup" : "live";
+  const apps = listPortalApps(req.params.id, source);
   return apps.map((a) => ({
     appId: a.app_id,
     name: a.name,
@@ -648,8 +651,17 @@ app.get<{ Params: { id: string } }>("/api/accounts/:id/apps", USER, async (req) 
     url: a.url,
     note: a.note,
     isDesktopOnly: !!a.is_desktop_only,
-    itemCount: listPortalItems(req.params.id, a.app_id).length,
+    itemCount: listPortalItems(req.params.id, a.app_id, source).length,
+    hiddenInLive: !!a.hidden_in_live,
   }));
+});
+
+/** Cari app lintas semua akun aktif, termasuk filter slot yang sudah siap pakai. */
+app.get<{ Querystring: { q?: string; onlyFetched?: string; limit?: string } }>("/api/apps/search", USER, async (req) => {
+  const q = typeof req.query.q === "string" ? req.query.q : "";
+  const onlyFetched = req.query.onlyFetched === "1" || req.query.onlyFetched === "true";
+  const limit = readInt(req.query.limit, 60) ?? 60;
+  return searchAppsAcrossAccounts({ q, onlyFetched, limit });
 });
 
 const LOGO_FILE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,120}\.(png|jpe?g|webp|svg|gif)$/i;
@@ -724,19 +736,25 @@ app.get<{ Params: { file: string } }>("/api/app-logo/:file", USER, async (req, r
 });
 
 /** Item/slot akun di dalam 1 app. */
-app.get<{ Params: { id: string; appId: string } }>("/api/accounts/:id/apps/:appId/items", USER, async (req) => {
-  return listPortalItems(req.params.id, req.params.appId).map((it) => ({
-    itemId: it.item_id,
-    itemName: it.item_name,
-    url: it.url,
-    lastFetchedAt: it.last_fetched_at,
-    lastCookieCount: it.last_cookie_count,
-    lastError: it.last_error,
-    lastCredsFetchedAt: it.last_creds_fetched_at,
-    lastCredsError: it.last_creds_error,
-    hasCreds: !!it.has_creds,
-  }));
-});
+app.get<{ Params: { id: string; appId: string }; Querystring: { source?: string } }>(
+  "/api/accounts/:id/apps/:appId/items",
+  USER,
+  async (req) => {
+    const source = req.query.source === "backup" ? "backup" : "live";
+    return listPortalItems(req.params.id, req.params.appId, source).map((it) => ({
+      itemId: it.item_id,
+      itemName: it.item_name,
+      url: it.url,
+      lastFetchedAt: it.last_fetched_at,
+      lastCookieCount: it.last_cookie_count,
+      lastError: it.last_error,
+      lastCredsFetchedAt: it.last_creds_fetched_at,
+      lastCredsError: it.last_creds_error,
+      hasCreds: !!it.has_creds,
+      hiddenInLive: !!it.hidden_in_live,
+    }));
+  },
+);
 
 /** Trigger login ulang manual untuk 1 akun (tombol "Refresh" di dashboard). */
 app.post<{ Params: { id: string } }>("/api/accounts/:id/refresh", async (req, reply) => {
@@ -1467,6 +1485,142 @@ app.get<{ Params: { id: string; itemId: string } }>("/api/accounts/:id/items/:it
   reply.header("Content-Disposition", `attachment; filename="${req.params.itemId}-cookies.json"`);
   return cookies;
 });
+
+function csvCell(raw: string | null | undefined): string {
+  const s = raw ?? "";
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+/** Export bundel cookie JSON semua slot yang tersimpan dalam 1 app. */
+app.get<{ Params: { id: string; appId: string }; Querystring: { source?: string } }>(
+  "/api/accounts/:id/apps/:appId/cookies.json",
+  USER,
+  async (req, reply) => {
+    const { id: accountId, appId } = req.params;
+    const source = req.query.source === "backup" ? "backup" : "live";
+    const portalApp = getPortalApp(accountId, appId);
+    if (!portalApp) {
+      reply.code(404);
+      return { error: "App not found" };
+    }
+    const rows = listPortalItems(accountId, appId, source);
+    const items: {
+    itemId: string;
+    itemName: string | null;
+    url: string | null;
+    fetchedAt: number;
+    cookieCount: number;
+    cookies: unknown[];
+  }[] = [];
+  let cookieCount = 0;
+  for (const it of rows) {
+    const snap = latestItemSnapshot(accountId, it.item_id);
+    if (!snap) continue;
+    cookieCount += snap.cookieCount;
+    items.push({
+      itemId: it.item_id,
+      itemName: it.item_name,
+      url: it.url,
+      fetchedAt: snap.capturedAt,
+      cookieCount: snap.cookieCount,
+      cookies: snap.cookies,
+    });
+  }
+  if (items.length === 0) {
+    reply.code(404);
+    return { error: "No cookies stored for this app yet. Fetch at least one slot first." };
+  }
+  if (req.method !== "HEAD") {
+    logAccess(req, "cookie-download", {
+      ok: true,
+      accountId,
+      itemId: appId,
+      cookieCount,
+      message: `${portalApp.name}: downloaded ${items.length} slot(s)`,
+    });
+  }
+  const slug = portalApp.name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || appId;
+  reply.header("Cache-Control", "no-store");
+  reply.header("Content-Disposition", `attachment; filename="${slug}-cookies.json"`);
+  return {
+    accountId,
+    appId,
+    appName: portalApp.name,
+    exportedAt: Math.floor(Date.now() / 1000),
+    itemCount: items.length,
+    cookieCount,
+    items,
+  };
+});
+
+/** Export kredensial tersimpan (JSON/CSV) untuk semua slot dalam 1 app. */
+app.get<{ Params: { id: string; appId: string }; Querystring: { format?: string; source?: string } }>(
+  "/api/accounts/:id/apps/:appId/creds-export",
+  USER,
+  async (req, reply) => {
+    const { id: accountId, appId } = req.params;
+    const source = req.query.source === "backup" ? "backup" : "live";
+    const portalApp = getPortalApp(accountId, appId);
+    if (!portalApp) {
+      reply.code(404);
+      return { error: "App not found" };
+    }
+    const rows = listPortalItems(accountId, appId, source);
+    const items: {
+      itemId: string;
+      itemName: string | null;
+      url: string | null;
+      username: string | null;
+      password: string | null;
+      fetchedAt: number;
+    }[] = [];
+    for (const it of rows) {
+      const c = latestItemCreds(accountId, it.item_id);
+      if (!c) continue;
+      items.push({
+        itemId: it.item_id,
+        itemName: it.item_name,
+        url: c.url ?? it.url,
+        username: c.username,
+        password: c.password,
+        fetchedAt: c.fetchedAt,
+      });
+    }
+    if (items.length === 0) {
+      reply.code(404);
+      return { error: "No credentials stored for this app yet. Fetch at least one slot first." };
+    }
+    if (req.method !== "HEAD") {
+      logAccess(req, "creds-view", {
+        ok: true,
+        accountId,
+        itemId: appId,
+        message: `${portalApp.name}: exported ${items.length} credential(s)`,
+      });
+    }
+    const slug = portalApp.name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || appId;
+    reply.header("Cache-Control", "no-store");
+    if (req.query.format === "csv") {
+      const header = "itemId,itemName,url,username,password,fetchedAt";
+      const body = items.map((it) =>
+        [csvCell(it.itemId), csvCell(it.itemName), csvCell(it.url), csvCell(it.username), csvCell(it.password), it.fetchedAt].join(","),
+      );
+      reply.type("text/csv; charset=utf-8");
+      reply.header("Content-Disposition", `attachment; filename="${slug}-creds.csv"`);
+      return [header, ...body].join("\r\n");
+    }
+    reply.header("Content-Disposition", `attachment; filename="${slug}-creds.json"`);
+    return {
+      accountId,
+      appId,
+      appName: portalApp.name,
+      exportedAt: Math.floor(Date.now() / 1000),
+      count: items.length,
+      items,
+    };
+  },
+);
 
 /** Export cookie sesi premiumportal.id sendiri (accessToken/refreshToken). */
 app.get<{ Params: { id: string } }>("/api/accounts/:id/cookies.json", async (req, reply) => {
