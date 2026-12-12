@@ -619,13 +619,19 @@ export function AppsExplorer({
         }
         if (sameJob && prev.status === "running" && cur.status !== "running") {
           void reloadItems();
-          const summary = `${cur.fetched} fetched, ${cur.existing} existing, ${cur.failed} failed`;
+          const parts = [`${cur.fetched} fetched`];
+          if (cur.existing > 0) parts.push(`${cur.existing} existing`);
+          if (cur.capped > 0) parts.push(`${cur.capped} capped`);
+          if (cur.failed > 0) parts.push(`${cur.failed} failed`);
+          const summary = parts.join(", ");
+          const firstFailure = cur.results.find((r) => r.outcome === "error");
+          const errDetail = firstFailure?.error ? `${summary} · ${firstFailure.itemName}: ${firstFailure.error}` : summary;
           if (cur.status === "cancelled") {
             toast.error("Fetch stopped", summary);
           } else if (cur.error || cur.failed > 0) {
-            toast.error(cur.error ?? "Fetch finished with errors", summary);
+            toast.error(cur.error ?? "Fetch finished with errors", errDetail);
           } else {
-            toast.success("Fetch complete", plural(cur.fetched, "item"));
+            toast.success(cur.refresh ? "Refresh complete" : "Fetch complete", plural(cur.fetched, "item"));
           }
         }
         lastJobRef.current = { id: cur.id, status: cur.status, completed: cur.completed };
@@ -651,7 +657,7 @@ export function AppsExplorer({
     };
   }, [jobRunning, syncFetchJob]);
 
-  async function toggleServerFetchJob(opts: { appId?: string; source: CatalogSource; kind: FetchJobKind }) {
+  async function toggleServerFetchJob(opts: { appId?: string; source: CatalogSource; kind: FetchJobKind; refresh?: boolean }) {
     if (thisRunning) {
       setJobBusy(true);
       try {
@@ -669,7 +675,10 @@ export function AppsExplorer({
       const { job } = await api.startFetchJob(accountId, opts);
       lastJobRef.current = { id: job.id, status: job.status, completed: job.completed };
       setFetchJob(job);
-      toast.success("Background fetch started", `${job.totalItems} item(s) · ${job.delaySec}s worker delay`);
+      toast.success(
+        opts.refresh ? "Background refresh started" : "Background fetch started",
+        `${job.totalItems} item(s) · ${job.delaySec}s worker delay`,
+      );
     } catch (e) {
       toast.error("Could not start fetch job", (e as Error).message);
     } finally {
@@ -734,6 +743,57 @@ export function AppsExplorer({
   const itemPageNow = Math.min(itemPage, Math.max(1, Math.ceil(filteredItems.length / ITEMS_PAGE)));
   const pagedItems = filteredItems.slice((itemPageNow - 1) * ITEMS_PAGE, itemPageNow * ITEMS_PAGE);
 
+  const renderAppJobButtons = (kind: FetchJobKind) => {
+    if (!selectedApp || !items || items.length === 0) return null;
+    const isThisKindRunning = thisAppJobRunning && fetchJob?.kind === kind;
+    const otherJobActive = jobBusy || otherRunning || (thisRunning && !isThisKindRunning);
+    if (isThisKindRunning && fetchJob) {
+      return (
+        <Button
+          size="sm"
+          variant="destructive"
+          disabled={jobBusy}
+          onClick={() => void toggleServerFetchJob({ appId: selectedApp.appId, source: selectedSource, kind })}
+          title="Stop background fetch job"
+        >
+          <Square className="size-3.5" />
+          {`Stop (${fetchJob.completed}/${fetchJob.totalItems}${secondsLeft ? ` · ${secondsLeft}s` : ""})`}
+        </Button>
+      );
+    }
+    const unfetchedCount = items.filter((it) => (kind === "creds" ? !it.hasCreds : it.lastCookieCount == null)).length;
+    const fetchedCount = items.length - unfetchedCount;
+    const noun = kind === "creds" ? "credentials" : "cookie slots";
+    return (
+      <>
+        {unfetchedCount > 0 && (
+          <Button
+            size="sm"
+            variant={fetchedCount > 0 ? "outline" : "secondary"}
+            disabled={otherJobActive}
+            onClick={() => void toggleServerFetchJob({ appId: selectedApp.appId, source: selectedSource, kind, refresh: false })}
+            title={`Fetch unfetched ${noun} in background (${serverDelaySec}s worker delay)`}
+          >
+            <RefreshCw className="size-3.5" />
+            {fetchedCount > 0 ? `Fetch missing (${unfetchedCount})` : `Fetch all (${serverDelaySec}s)`}
+          </Button>
+        )}
+        {fetchedCount > 0 && (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={otherJobActive}
+            onClick={() => void toggleServerFetchJob({ appId: selectedApp.appId, source: selectedSource, kind, refresh: true })}
+            title={`Refresh all ${noun} in background (${serverDelaySec}s worker delay)`}
+          >
+            <RefreshCw className="size-3.5" />
+            {`Refresh all (${serverDelaySec}s)`}
+          </Button>
+        )}
+      </>
+    );
+  };
+
   if (selectedApp) {
     const turnitin = isTurnitinApp(selectedApp);
     return (
@@ -782,31 +842,7 @@ export function AppsExplorer({
                       Download all
                     </Button>
                   )}
-                  {items && items.length > 0 && (
-                    <Button
-                      size="sm"
-                      variant={thisAppJobRunning && fetchJob?.kind !== "creds" ? "destructive" : "secondary"}
-                      disabled={jobBusy || otherRunning || (thisRunning && !thisAppJobRunning)}
-                      onClick={() => void toggleServerFetchJob({ appId: selectedApp.appId, source: selectedSource, kind: "cookies" })}
-                      title={
-                        thisAppJobRunning
-                          ? "Stop background fetch job"
-                          : `Fetch unfetched cookie slots in background (${serverDelaySec}s worker delay)`
-                      }
-                    >
-                      {thisAppJobRunning && fetchJob?.kind !== "creds" ? (
-                        <>
-                          <Square className="size-3.5" />
-                          {`Stop (${fetchJob.completed}/${fetchJob.totalItems}${secondsLeft ? ` · ${secondsLeft}s` : ""})`}
-                        </>
-                      ) : (
-                        <>
-                          <RefreshCw className="size-3.5" />
-                          {`Fetch all (${serverDelaySec}s)`}
-                        </>
-                      )}
-                    </Button>
-                  )}
+                  {renderAppJobButtons("cookies")}
                 </>
               )}
               {showsCreds(selectedApp) && items?.some((it) => it.hasCreds) && (
@@ -835,31 +871,7 @@ export function AppsExplorer({
                   </Button>
                 </>
               )}
-              {isPerItemCredsApp(selectedApp) && items && items.length > 0 && (
-                <Button
-                  size="sm"
-                  variant={thisAppJobRunning && fetchJob?.kind === "creds" ? "destructive" : "secondary"}
-                  disabled={jobBusy || otherRunning || (thisRunning && !thisAppJobRunning)}
-                  onClick={() => void toggleServerFetchJob({ appId: selectedApp.appId, source: selectedSource, kind: "creds" })}
-                  title={
-                    thisAppJobRunning
-                      ? "Stop background fetch job"
-                      : `Fetch unfetched credentials in background (${serverDelaySec}s worker delay)`
-                  }
-                >
-                  {thisAppJobRunning && fetchJob?.kind === "creds" ? (
-                    <>
-                      <Square className="size-3.5" />
-                      {`Stop (${fetchJob.completed}/${fetchJob.totalItems}${secondsLeft ? ` · ${secondsLeft}s` : ""})`}
-                    </>
-                  ) : (
-                    <>
-                      <RefreshCw className="size-3.5" />
-                      {`Fetch all (${serverDelaySec}s)`}
-                    </>
-                  )}
-                </Button>
-              )}
+              {isPerItemCredsApp(selectedApp) && renderAppJobButtons("creds")}
               {isAccountListApp(selectedApp) && (
                 <Button variant="secondary" disabled={busyApp} onClick={() => void handleGetListAccounts()}>
                   <RefreshCw className={`size-4 ${busyApp ? "animate-spin" : ""}`} />
@@ -1076,29 +1088,43 @@ export function AppsExplorer({
             <CardDescription>The list updates after each sign-in. Pick an app to fetch its cookies or login details.</CardDescription>
           </div>
           {cookieApps.length > 0 && (
-            <Button
-              size="sm"
-              variant={thisRunning && !fetchJob?.scopeAppId && fetchJob?.kind !== "creds" ? "destructive" : "secondary"}
-              disabled={jobBusy || otherRunning || (thisRunning && !!fetchJob?.scopeAppId)}
-              onClick={() => void toggleServerFetchJob({ source: activeSource, kind: "cookies" })}
-              title={
-                thisRunning
-                  ? "Stop background fetch job"
-                  : `Fetch unfetched cookies across all cookie apps in background (${serverDelaySec}s worker delay)`
-              }
-            >
-              {thisRunning && !fetchJob?.scopeAppId ? (
-                <>
+            <div className="flex flex-wrap items-center gap-2">
+              {thisRunning && !fetchJob?.scopeAppId && fetchJob?.kind !== "creds" ? (
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={jobBusy}
+                  onClick={() => void toggleServerFetchJob({ source: activeSource, kind: "cookies" })}
+                  title="Stop background fetch job"
+                >
                   <Square className="size-3.5" />
                   {`Stop (${fetchJob.completed}/${fetchJob.totalItems}${secondsLeft ? ` · ${secondsLeft}s` : ""})`}
-                </>
+                </Button>
               ) : (
                 <>
-                  <RefreshCw className="size-3.5" />
-                  {`Fetch all cookies (${serverDelaySec}s)`}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={jobBusy || otherRunning || (thisRunning && !!fetchJob?.scopeAppId)}
+                    onClick={() => void toggleServerFetchJob({ source: activeSource, kind: "cookies", refresh: false })}
+                    title={`Fetch unfetched cookies across all cookie apps in background (${serverDelaySec}s worker delay)`}
+                  >
+                    <RefreshCw className="size-3.5" />
+                    {`Fetch missing (${serverDelaySec}s)`}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={jobBusy || otherRunning || (thisRunning && !!fetchJob?.scopeAppId)}
+                    onClick={() => void toggleServerFetchJob({ source: activeSource, kind: "cookies", refresh: true })}
+                    title={`Fetch missing and refresh all existing cookies across all cookie apps in background (${serverDelaySec}s worker delay)`}
+                  >
+                    <RefreshCw className="size-3.5" />
+                    {`Refresh all cookies (${serverDelaySec}s)`}
+                  </Button>
                 </>
               )}
-            </Button>
+            </div>
           )}
         </div>
         <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_11rem_9.5rem]">

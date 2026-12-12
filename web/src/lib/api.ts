@@ -55,6 +55,7 @@ export interface BackupJobDto {
   scopeAppId?: string | null;
   source?: CatalogSource;
   kind?: FetchJobKind;
+  refresh?: boolean;
   accounts: number;
   apps: number;
   totalItems: number;
@@ -392,7 +393,7 @@ export const api = {
   fetchJob: (accountId: string) => req<FetchJobStatusDto>(`/api/accounts/${encodeURIComponent(accountId)}/fetch-job`),
   startFetchJob: (
     accountId: string,
-    opts: { appId?: string; source?: CatalogSource; kind?: FetchJobKind; delaySec?: number; dailyCap?: number } = {},
+    opts: { appId?: string; source?: CatalogSource; kind?: FetchJobKind; refresh?: boolean; delaySec?: number; dailyCap?: number } = {},
   ) =>
     req<{ ok: true; job: BackupJobDto }>(`/api/accounts/${encodeURIComponent(accountId)}/fetch-job/start`, {
       method: "POST",
