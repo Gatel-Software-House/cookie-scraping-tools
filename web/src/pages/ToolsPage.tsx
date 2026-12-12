@@ -904,8 +904,10 @@ function filesOf(m: PpeChatMessageDto) {
 }
 function ChatAttachment({ accountId, file }: { accountId: string; file: PpeChatFileDto }) {
   const [broken, setBroken] = useState(false);
-  const rawUrl = file.url ?? file.downloadUrl;
-  const name = file.name ?? file.filename ?? (rawUrl ? decodeURIComponent(rawUrl.split("/").pop() ?? "attachment") : "attachment");
+  // File hasil AI menyimpan URL CDN di kolom `base64`; R2 presigned hanya cadangan.
+  const cdnUrl = [file.base64, file.url].find((u) => u?.startsWith("https://cdn-ppe.premiumportal.id/"));
+  const rawUrl = cdnUrl ?? file.url ?? file.downloadUrl;
+  const name = file.name ?? file.filename ?? (rawUrl ? decodeURIComponent(rawUrl.split("/").pop()?.split("?")[0] ?? "attachment") : "attachment");
   const mime = file.mimeType ?? file.type ?? "";
   // Research Assistant hanya menyimpan nama file (tanpa URL), jadi tampilkan sebagai chip biasa.
   if (!rawUrl?.startsWith("https://")) {
@@ -916,8 +918,8 @@ function ChatAttachment({ accountId, file }: { accountId: string; file: PpeChatF
       </span>
     );
   }
-  // CDN PPE menolak browser tanpa sesi portal, jadi semua lampiran lewat backend.
-  const src = api.ppeAttachmentUrl(accountId, rawUrl, name);
+  // CDN PPE menolak browser tanpa sesi portal, jadi lampiran CDN lewat backend.
+  const src = cdnUrl ? api.ppeAttachmentUrl(accountId, cdnUrl, name) : rawUrl;
   const isImage = mime.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(name);
   if (isImage && !broken) {
     return (
@@ -948,6 +950,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
   const [messages, setMessages] = useState<PpeChatMessageDto[]>([]);
   const [prompt, setPrompt] = useState("");
   const [sending, setSending] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [webSearch, setWebSearch] = useState(kind === "research");
   const [thinking, setThinking] = useState(false);
   const [pending, setPending] = useState<PendingFile[]>([]);
@@ -1014,6 +1017,8 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
   }
 
   async function handleNewSession() {
+    if (creating) return;
+    setCreating(true);
     try {
       const title = prompt.trim().slice(0, 40) || (kind === "chat" ? "New Chat" : "Research Session");
       const res = kind === "chat" ? await api.ppeChatCreate(accountId, title) : await api.ppeCitationCreate(accountId, title);
@@ -1026,6 +1031,8 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
       toast.success("Session created");
     } catch (err) {
       toast.error("Failed to create session", err instanceof Error ? err.message : "Unknown error");
+    } finally {
+      setCreating(false);
     }
   }
 
@@ -1091,7 +1098,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
   }
   async function sendMessage(rawText?: string) {
     const content = (rawText ?? prompt).trim();
-    if ((!content && pending.length === 0) || sending) return;
+    if ((!content && pending.length === 0) || sending || creating) return;
     const attachments = pending;
     const baseLength = messages.length;
     setSending(true);
@@ -1493,7 +1500,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
               <Button
                 type="submit"
                 size="icon"
-                disabled={sending || (!prompt.trim() && pending.length === 0)}
+                disabled={sending || creating || (!prompt.trim() && pending.length === 0)}
                 className="size-8 rounded-full bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-40"
                 aria-label="Send message"
               >

@@ -423,6 +423,8 @@ export interface PpeChatFileDto {
   mimeType?: string;
   url?: string;
   downloadUrl?: string;
+  /** Nama kolom PPE membingungkan: berisi URL CDN untuk file hasil AI. */
+  base64?: string;
 }
 export interface PpeChatMessageDto {
   id?: string;

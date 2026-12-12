@@ -229,6 +229,10 @@ assert pc._parse_agent_stream(flight)[0] == "Hello world", pc._parse_agent_strea
 assert pc._parse_agent_stream(sse)[0] == "Hello world"
 assert pc._agent_line('data: {"delta":"Hi"}')[0] == "Hi"
 assert pc._agent_line('0:"chunk"')[0] == "chunk"
+files = pc._agent_line('data: {"type":"ai-chat-file","filename":"a.txt","base64":"https://cdn-ppe.premiumportal.id/a.txt","downloadUrl":"https://r2.example/a.txt"}')[1]
+assert files and files[0]["filename"] == "a.txt" and files[0]["base64"].startswith("https://cdn-ppe"), files
+raw_tool = pc._agent_line('data: {"type":"tool-output-available","output":{"type":"generated_file","filename":"b.txt","base64":"ZHVhCg=="}}')[1]
+assert raw_tool == [], "raw base64 tool output must not be treated as a URL"
 assert hasattr(pc, "run_ppe_chat_send")
 print("OK")
         `.trim(),

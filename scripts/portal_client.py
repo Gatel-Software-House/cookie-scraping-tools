@@ -1638,16 +1638,32 @@ def run_ppe_attachment(req: dict) -> None:
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
 def _collect_agent_files(evt, out: list[dict]) -> None:
-    """Ambil lampiran hasil AI dari event stream (ai-chat-file / type=file / generatedFiles)."""
+    """Ambil lampiran hasil AI dari event stream.
+    Bentuk live: event `ai-chat-file` menaruh metadata file langsung di root dan
+    `base64` berisi URL CDN (bukan byte). Event tool sementara juga bertipe
+    `generated_file`, tapi base64-nya byte mentah -- hanya URL https yang dipakai.
+    """
     if isinstance(evt, list):
         for x in evt:
             _collect_agent_files(x, out)
         return
     if not isinstance(evt, dict):
         return
-    if evt.get("type") == "ai-chat-file" and isinstance(evt.get("file"), dict):
-        out.append(evt["file"])
-    elif evt.get("type") == "file" and isinstance(evt.get("file"), dict):
+    url = evt.get("base64")
+    if (
+        evt.get("type") in ("ai-chat-file", "file", "generated_file")
+        and isinstance(evt.get("filename"), str)
+        and isinstance(url, str)
+        and url.startswith("https://")
+    ):
+        out.append(
+            {
+                key: evt[key]
+                for key in ("filename", "base64", "mimeType", "size", "downloadUrl")
+                if key in evt
+            }
+        )
+    if evt.get("type") in ("ai-chat-file", "file") and isinstance(evt.get("file"), dict):
         out.append(evt["file"])
     for v in evt.values():
         if isinstance(v, (dict, list)):
