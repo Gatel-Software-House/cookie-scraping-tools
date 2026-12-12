@@ -294,7 +294,7 @@ export function AppShell({
   }
 
   return (
-    <div className="app-backdrop flex h-dvh overflow-hidden">
+    <div className="app-backdrop absolute inset-0 flex overflow-hidden">
       {/* Sidebar -- tetap tampil di layar besar */}
       <div className="hidden shrink-0 lg:flex lg:w-60">
         <SidebarContent path={path} navigate={navigate} />
@@ -326,7 +326,7 @@ export function AppShell({
 
       <div className="min-w-0 flex-1 overflow-y-auto">
         <ShellContext.Provider value={{ openMenu: () => setMobileOpen(true), logout: () => void handleLogout() }}>
-          <div key={path.split("/")[1] || "home"} className="page-enter h-full min-h-full">
+          <div key={path.split("/")[1] || "home"} className="page-enter min-h-full">
             {children}
           </div>
         </ShellContext.Provider>

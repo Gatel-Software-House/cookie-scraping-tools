@@ -127,6 +127,13 @@
     radial-gradient(50rem 32rem at -10% 110%, color-mix(in srgb, var(--highlight) 10%, transparent), transparent 60%);
 }
 
+/* Keep app root viewport-sized even when its only child is positioned. */
+#root {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}
+
 /* `bg-background` dipakai pada elemen full-layar yang opaque (shell, halaman
    login), jadi pendar di body tidak akan pernah terlihat di baliknya -- kelas
    ini dipakai di situ sebagai ganti `bg-background` supaya pendarnya tampil. */

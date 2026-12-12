@@ -695,8 +695,12 @@ export const api = {
     }),
   ppeGatewaySummary: (accountId: string) =>
     req<{ ok: true; summary: Record<string, unknown> | null }>(`/api/accounts/${accountId}/ppe/gateway/summary`),
-  ppeGatewayLogs: (accountId: string) =>
-    req<{ ok: true; items: Record<string, unknown>[] }>(`/api/accounts/${accountId}/ppe/gateway/logs`),
+  ppeGatewayLogs: (accountId: string, page = 1, limit = 20) =>
+    req<{
+      ok: true;
+      items: Record<string, unknown>[];
+      pagination?: { page: number; limit: number; total: number; totalPages: number };
+    }>(`/api/accounts/${accountId}/ppe/gateway/logs?page=${page}&limit=${limit}`),
   ppeTranslateLanguages: (accountId: string) =>
     req<{ ok: true; languages: { populars?: PpeLanguageDto[]; all?: PpeLanguageDto[]; languages?: PpeLanguageDto[] } }>(
       `/api/accounts/${accountId}/ppe/translate/languages`,

@@ -59,6 +59,7 @@ import {
 import { useIsAdmin } from "@/lib/me";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { buildGatewayDailyUsage, isGatewaySuccess, summarizeGatewayLogs } from "@/lib/gateway";
 
 type ToolId =
   | "chat"
@@ -103,6 +104,10 @@ async function copyText(text: string, label: string) {
 
 // ---------- Coding Portal (AI Gateway) ----------
 const EXPIRY_OPTIONS = ["1 day", "1 week", "1 month", "1 year"] as const;
+const localDateInput = (date: Date) => {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+};
 const fmtDate = (v: unknown) => {
   if (!v) return null;
   const d = new Date(String(v));
@@ -121,31 +126,25 @@ const fmtTokens = (n: number) => {
 };
 /** API keys stay readable only after an explicit reveal. */
 const maskKey = (key: string) => (key.length <= 8 ? "•".repeat(key.length) : `${key.slice(0, 4)}••••••••${key.slice(-4)}`);
-/** Ringkas satu baris request-log gateway: model, token, durasi, status. */
-function logRow(row: Record<string, unknown>) {
-  const pick = (names: string[]) => names.map((n) => row[n]).find((v) => v != null);
-  const key = row.apiKey as { label?: string } | undefined;
-  const input = Number(pick(["inputTokens"]));
-  const output = Number(pick(["outputTokens"]));
-  const duration = Number(pick(["durationMs"]));
-  return {
-    title: String(pick(["model", "modelName", "engine"]) ?? "Request"),
-    status: pick(["status", "statusCode"]) == null ? null : String(pick(["status", "statusCode"])),
-    meta: [
-      key?.label ? `key: ${key.label}` : null,
-      Number.isFinite(input) && Number.isFinite(output) ? `${input} in / ${output} out` : null,
-      Number.isFinite(duration) ? `${(duration / 1000).toFixed(1)}s` : null,
-      pick(["endpoint"]) ? String(pick(["endpoint"])) : null,
-    ]
-      .filter(Boolean)
-      .join(" · "),
-    time: fmtDateTime(pick(["createdAt", "created_at"])),
-  };
-}
 function CodingPortalPanel({ accountId }: { accountId: string }) {
   const [keys, setKeys] = useState<PpeApiKeyDto[] | null>(null);
   const [summary, setSummary] = useState<Record<string, unknown> | null>(null);
   const [logs, setLogs] = useState<Record<string, unknown>[] | null>(null);
+  const [usageLogs, setUsageLogs] = useState<Record<string, unknown>[]>([]);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [analyticsError, setAnalyticsError] = useState<string | null>(null);
+  const [logsError, setLogsError] = useState<string | null>(null);
+  const [logsPage, setLogsPage] = useState(1);
+  const [logsPagination, setLogsPagination] = useState<{ page: number; totalPages: number; total: number } | null>(null);
+  const [dateRange, setDateRange] = useState(() => {
+    const to = new Date();
+    const from = new Date(to);
+    from.setDate(from.getDate() - 6);
+    return { from: localDateInput(from), to: localDateInput(to) };
+  });
+  const [metric, setMetric] = useState<"requests" | "tokens">("tokens");
+  const [logSearch, setLogSearch] = useState("");
+  const [usageRefresh, setUsageRefresh] = useState(0);
   const [tab, setTab] = useState("keys");
   const [loading, setLoading] = useState(false);
   const [label, setLabel] = useState("");
@@ -162,20 +161,87 @@ function CodingPortalPanel({ accountId }: { accountId: string }) {
       const [kRes, sRes, lRes] = await Promise.allSettled([
         api.ppeGatewayKeys(accountId),
         api.ppeGatewaySummary(accountId),
-        api.ppeGatewayLogs(accountId),
+        api.ppeGatewayLogs(accountId, logsPage, 10),
       ]);
       if (kRes.status === "fulfilled") setKeys(kRes.value.items);
       else toast.error("Failed to load API keys", kRes.reason instanceof Error ? kRes.reason.message : "Unknown error");
       if (sRes.status === "fulfilled") setSummary(sRes.value.summary);
-      if (lRes.status === "fulfilled") setLogs(lRes.value.items);
+      if (lRes.status === "fulfilled") {
+        setLogs(lRes.value.items);
+        setLogsPagination(lRes.value.pagination ?? null);
+        setLogsError(null);
+      } else {
+        setLogsError(lRes.reason instanceof Error ? lRes.reason.message : "Unknown error");
+        setLogs((current) => current ?? []);
+      }
     } finally {
       setLoading(false);
     }
-  }, [accountId]);
+  }, [accountId, logsPage]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    setLogsPage(1);
+    setLogSearch("");
+  }, [accountId]);
+
+  function refreshUsage() {
+    setUsageRefresh((version) => version + 1);
+    void load();
+  }
+
+  useEffect(() => {
+    let active = true;
+    const loadUsageRange = async () => {
+      const dates = buildGatewayDailyUsage([], dateRange.from, dateRange.to);
+      if (!dates.length) {
+        setUsageLogs([]);
+        setAnalyticsLoading(false);
+        setAnalyticsError("Choose a valid date range of up to 30 days.");
+        return;
+      }
+      const monthStart = localDateInput(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+      const historyFrom = dateRange.from < monthStart ? dateRange.from : monthStart;
+      setUsageLogs([]);
+      setAnalyticsLoading(true);
+      setAnalyticsError(null);
+      const collected: Record<string, unknown>[] = [];
+      try {
+        let page = 1;
+        let totalPages = 1;
+        do {
+          const result = await api.ppeGatewayLogs(accountId, page, 50);
+          if (!active) return;
+          collected.push(...result.items);
+          totalPages = result.pagination?.totalPages ?? page;
+          const oldest = result.items.reduce<number>((time, item) => {
+            const value = new Date(String(item.createdAt ?? item.created_at ?? "")).getTime();
+            return Number.isFinite(value) ? Math.min(time, value) : time;
+          }, Number.POSITIVE_INFINITY);
+          const from = new Date(`${historyFrom}T00:00:00`).getTime();
+          if (oldest < from || result.items.length === 0) break;
+          page += 1;
+        } while (page <= totalPages);
+        if (active) {
+          setUsageLogs(collected);
+          setAnalyticsError(null);
+        }
+      } catch (error) {
+        if (active) {
+          setUsageLogs([]);
+          setAnalyticsError(error instanceof Error ? error.message : "Unknown error");
+          toast.error("Failed to load usage history", error instanceof Error ? error.message : "Unknown error");
+        }
+      } finally {
+        if (active) setAnalyticsLoading(false);
+      }
+    };
+    void loadUsageRange();
+    return () => { active = false; };
+  }, [accountId, dateRange.from, dateRange.to, usageRefresh]);
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -240,6 +306,42 @@ function CodingPortalPanel({ accountId }: { accountId: string }) {
     if (!Number.isFinite(used) || !Number.isFinite(limit) || limit <= 0) return null;
     return { pct: Math.min(100, Math.round((used / limit) * 100)), used, limit, resetAt: summary?.resetAt ?? null };
   })();
+  const summaryPeriod = Number(summary?.resetInterval);
+  const summaryPeriodLabel = Number.isFinite(summaryPeriod) && summaryPeriod > 0
+    ? `Current ${summaryPeriod >= 24 ? `${summaryPeriod / 24}-day` : `${summaryPeriod}-hour`} quota`
+    : "Current quota usage";
+  const secondary = summary?.secondary as Record<string, unknown> | undefined;
+  const secondaryUsed = Number(secondary?.totalUsed);
+  const secondaryLimit = Number(secondary?.totalLimit);
+  const secondaryQuota = Number.isFinite(secondaryUsed) && Number.isFinite(secondaryLimit) && secondaryLimit > 0
+    ? { used: secondaryUsed, limit: secondaryLimit, pct: Math.min(100, Math.round((secondaryUsed / secondaryLimit) * 100)), resetAt: secondary?.resetAt }
+    : null;
+  const currentMonthStart = localDateInput(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+  const monthLogs = usageLogs.filter((row) => {
+    const timestamp = new Date(String(row.createdAt ?? row.created_at ?? "")).getTime();
+    return Number.isFinite(timestamp) && localDateInput(new Date(timestamp)) >= currentMonthStart;
+  });
+  const monthlyTokens = summarizeGatewayLogs(monthLogs).tokens;
+  const rangeLogs = usageLogs.filter((row) => {
+    const timestamp = new Date(String(row.createdAt ?? row.created_at ?? "")).getTime();
+    if (!Number.isFinite(timestamp)) return false;
+    const date = localDateInput(new Date(timestamp));
+    return date >= dateRange.from && date <= dateRange.to;
+  });
+  const logMetrics = summarizeGatewayLogs(rangeLogs);
+  const dailyUsage = buildGatewayDailyUsage(rangeLogs, dateRange.from, dateRange.to);
+  const maxDailyValue = Math.max(1, ...dailyUsage.map((day) => day[metric]));
+  const successRate = rangeLogs.length ? Math.round((logMetrics.successful / rangeLogs.length) * 100) : null;
+  const modelUsage: Record<string, unknown>[] = Array.isArray(summary?.models)
+    ? summary.models as Record<string, unknown>[]
+    : [...logMetrics.byModel].map(([model, usage]) => ({ model, used: usage.tokens, limit: 0, requests: usage.requests }));
+  const filteredLogs = (logs ?? []).filter((row) => {
+    const key = row.apiKey as { label?: string } | undefined;
+    const query = logSearch.trim().toLowerCase();
+    const searchable = [row.model, row.endpoint, row.status, key?.label].filter(Boolean).join(" ").toLowerCase();
+    return !query || searchable.includes(query);
+  });
+  const rangeValid = dailyUsage.length > 0;
 
   return (
     <div className="flex flex-col gap-4">
@@ -251,28 +353,103 @@ function CodingPortalPanel({ accountId }: { accountId: string }) {
         </p>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="flex flex-col gap-3 rounded-2xl border border-border/70 bg-card p-4 sm:flex-row sm:items-end sm:justify-between">
+        <div className="space-y-1">
+          <div className="text-sm font-semibold">Usage</div>
+          <p className="text-xs text-muted-foreground">Requests and tokens recorded in the selected period. Maximum 30 days.</p>
+        </div>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="grid gap-1 text-xs text-muted-foreground">From
+            <Input aria-label="Usage from date" type="date" value={dateRange.from} max={dateRange.to} onChange={(event) => setDateRange((range) => ({ ...range, from: event.target.value }))} />
+          </label>
+          <label className="grid gap-1 text-xs text-muted-foreground">To
+            <Input aria-label="Usage to date" type="date" value={dateRange.to} min={dateRange.from} max={localDateInput(new Date())} onChange={(event) => setDateRange((range) => ({ ...range, to: event.target.value }))} />
+          </label>
+          <Button variant="outline" size="icon-sm" aria-label="Refresh Coding Portal" onClick={refreshUsage} disabled={loading || analyticsLoading}>
+            <RefreshCw className={cn("size-4", loading && "animate-spin")} />
+          </Button>
+        </div>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Card variant="inset" className="gap-1 px-4 py-3.5">
-          <div className="text-xs font-medium text-muted-foreground">Active keys</div>
+          <div className="text-xs font-medium text-muted-foreground">Total requests</div>
+          <div className="text-2xl font-semibold tabular-nums">{analyticsLoading && !usageLogs.length ? "…" : logMetrics.requests.toLocaleString()}</div>
+          <div className="text-xs text-muted-foreground">Selected date range</div>
+        </Card>
+        <Card variant="inset" className="gap-1 px-4 py-3.5">
+          <div className="text-xs font-medium text-muted-foreground">Total tokens</div>
+          <div className="text-2xl font-semibold tabular-nums">{analyticsLoading && !usageLogs.length ? "…" : fmtTokens(logMetrics.tokens)}</div>
+          <div className="text-xs text-muted-foreground">Selected date range</div>
+        </Card>
+        <Card variant="inset" className="gap-1 px-4 py-3.5">
+          <div className="text-xs font-medium text-muted-foreground">Success rate</div>
+          <div className="text-2xl font-semibold tabular-nums">{successRate === null ? "–" : `${successRate}%`}</div>
+          <div className="text-xs text-muted-foreground">{logMetrics.successful.toLocaleString()} successful requests</div>
+        </Card>
+        <Card variant="inset" className="gap-1 px-4 py-3.5">
+          <div className="flex items-baseline justify-between gap-2"><span className="text-xs font-medium text-muted-foreground">{summaryPeriodLabel}</span><span className="text-xs tabular-nums text-muted-foreground">{quota ? `${quota.pct}%` : "–"}</span></div>
+          <div className="text-2xl font-semibold tabular-nums">{quota ? `${fmtTokens(quota.used)} / ${fmtTokens(quota.limit)}` : "–"}</div>
+          {quota && <Progress value={quota.pct} className="h-1.5" />}
+          <div className="text-xs text-muted-foreground">{quota ? `Resets ${fmtDateTime(quota.resetAt)} · ${fmtTokens(monthlyTokens)} tokens this month` : analyticsError ? "Usage history unavailable" : analyticsLoading ? "Loading usage…" : "Quota unavailable"}</div>
+        </Card>
+      </div>
+
+      <div className="grid gap-3 xl:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">
+        <Card variant="inset" className="gap-4 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <CardTitle className="text-sm">Daily usage</CardTitle>
+              <CardDescription className="mt-1">{rangeValid ? `${fmtDate(dateRange.from)} – ${fmtDate(dateRange.to)}` : "Choose a valid range up to 30 days."}</CardDescription>
+            </div>
+            <div className="flex gap-1 rounded-full bg-muted p-1">
+              {(["requests", "tokens"] as const).map((value) => (
+                <Button key={value} size="sm" variant={metric === value ? "secondary" : "ghost"} onClick={() => setMetric(value)}>{value === "requests" ? "Requests" : "Tokens"}</Button>
+              ))}
+            </div>
+          </div>
+          {!rangeValid ? <p className="py-12 text-center text-sm text-muted-foreground">Date range must be valid and no longer than 30 days.</p> : (
+            <div className="flex h-56 items-end gap-1 overflow-x-auto border-b border-border/70 px-1 pt-4" role="img" aria-label={`Daily ${metric} bar chart`}>
+              {dailyUsage.map((day) => {
+                const value = day[metric];
+                const height = value ? Math.max(3, (value / maxDailyValue) * 100) : 0;
+                return <div key={day.date} className="group relative flex h-full min-w-5 flex-1 flex-col justify-end" title={`${fmtDate(day.date)}: ${metric === "tokens" ? fmtTokens(value) : value.toLocaleString()} ${metric}`}>
+                  <div className="mx-auto w-full max-w-10 rounded-t-md bg-primary/80 transition-[height] group-hover:bg-primary" style={{ height: `${height}%` }} />
+                  <span className="mt-2 truncate text-center text-[10px] text-muted-foreground">{new Date(`${day.date}T12:00:00`).toLocaleDateString(undefined, { day: "2-digit", month: "short" })}</span>
+                </div>;
+              })}
+            </div>
+          )}
+        </Card>
+        <Card variant="inset" className="gap-4 p-4">
+          <div className="flex items-center justify-between gap-2"><CardTitle className="text-sm">Per model</CardTitle><Badge variant="soft">{modelUsage.length} models</Badge></div>
+          {modelUsage.length ? <ul className="space-y-4">{modelUsage.map((model, index) => {
+            const name = String(model.model ?? model.name ?? `Model ${index + 1}`);
+            const used = Number(model.used ?? model.totalUsed ?? 0);
+            const limit = Number(model.limit ?? model.totalLimit ?? 0);
+            const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+            const weekly = model.secondary as Record<string, unknown> | undefined;
+            const weeklyUsed = Number(weekly?.used);
+            const weeklyLimit = Number(weekly?.limit);
+            const weeklyPct = weeklyLimit > 0 ? Math.min(100, Math.round((weeklyUsed / weeklyLimit) * 100)) : 0;
+            return <li key={name} className="space-y-1.5"><div className="flex justify-between gap-2 text-xs"><span className="truncate font-medium">{name}</span><span className="tabular-nums">{limit > 0 ? `${pct}%` : fmtTokens(used)}</span></div>{limit > 0 && <Progress value={pct} className="h-1.5" />}<div className="text-[11px] text-muted-foreground">{fmtTokens(used)} tokens{limit > 0 ? ` / ${fmtTokens(limit)}` : ""}{model.requests != null ? ` · ${Number(model.requests).toLocaleString()} requests` : ""}</div>{weeklyLimit > 0 && <><div className="flex justify-between gap-2 text-[11px] text-muted-foreground"><span>7-day quota</span><span>{fmtTokens(weeklyUsed)} / {fmtTokens(weeklyLimit)}</span></div><Progress value={weeklyPct} className="h-1" /></>}</li>;
+          })}</ul> : <EmptyState title="No model usage" hint="Model usage will appear after gateway requests are made." />}
+        </Card>
+      </div>
+
+      {secondaryQuota && <Card variant="inset" className="gap-3 p-4">
+        <div className="flex items-center justify-between gap-2"><div><CardTitle className="text-sm">Overall quota</CardTitle><CardDescription className="mt-1">Secondary quota period</CardDescription></div><Badge variant="soft">{secondaryQuota.pct}% used</Badge></div>
+        <div className="grid gap-3 sm:grid-cols-2"><div className="space-y-1.5"><div className="flex justify-between text-xs"><span>Token limit</span><span>{fmtTokens(secondaryQuota.used)} / {fmtTokens(secondaryQuota.limit)}</span></div><Progress value={secondaryQuota.pct} /></div><div className="text-xs text-muted-foreground">Resets {fmtDateTime(secondaryQuota.resetAt)}</div></div>
+      </Card>}
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Card variant="inset" className="gap-1 px-4 py-3.5">
+          <div className="text-xs font-medium text-muted-foreground">Active API keys</div>
           <div className="text-2xl font-semibold tabular-nums">{keys === null ? "–" : keys.length}</div>
         </Card>
         <Card variant="inset" className="gap-1 px-4 py-3.5">
-          <div className="text-xs font-medium text-muted-foreground">Unlimited</div>
+          <div className="text-xs font-medium text-muted-foreground">Unlimited keys</div>
           <div className="text-2xl font-semibold tabular-nums">{keys === null ? "–" : unlimitedCount}</div>
-        </Card>
-        <Card variant="inset" className="gap-1.5 px-4 py-3.5">
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-xs font-medium text-muted-foreground">Token quota</span>
-            <span className="text-xs tabular-nums text-muted-foreground">{quota ? `${quota.pct}%` : "–"}</span>
-          </div>
-          <div className="text-lg font-semibold tabular-nums">
-            {quota ? `${fmtTokens(quota.used)} / ${fmtTokens(quota.limit)}` : summary === null ? "Not available" : "–"}
-          </div>
-          {quota && <Progress value={quota.pct} className="h-1.5" />}
-        </Card>
-        <Card variant="inset" className="gap-1 px-4 py-3.5">
-          <div className="text-xs font-medium text-muted-foreground">Quota resets</div>
-          <div className="text-lg font-semibold tabular-nums">{quota?.resetAt ? fmtDateTime(quota.resetAt) : "–"}</div>
         </Card>
       </div>
 
@@ -323,7 +500,7 @@ function CodingPortalPanel({ accountId }: { accountId: string }) {
             <CardTitle className="text-base">Keys &amp; activity</CardTitle>
             <CardDescription>Keys stay hidden until you reveal them. Revoking is immediate.</CardDescription>
           </div>
-          <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
+          <Button variant="outline" size="sm" onClick={refreshUsage} disabled={loading || analyticsLoading}>
             <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
             Refresh
           </Button>
@@ -335,7 +512,7 @@ function CodingPortalPanel({ accountId }: { accountId: string }) {
                 API keys {keys !== null && <TabsCount>{keys.length}</TabsCount>}
               </TabsTrigger>
               <TabsTrigger value="logs">
-                Request logs {logs !== null && <TabsCount>{logs.length}</TabsCount>}
+                Request history {logsPagination !== null && <TabsCount>{logsPagination.total.toLocaleString()}</TabsCount>}
               </TabsTrigger>
             </TabsList>
             <TabsContent value="keys">
@@ -409,30 +586,40 @@ function CodingPortalPanel({ accountId }: { accountId: string }) {
               )}
             </TabsContent>
             <TabsContent value="logs">
-              {!logs ? (
+              {logsError ? (
+                <EmptyState title="Could not load request history" hint={logsError} />
+              ) : !logs ? (
                 <Skeleton className="h-24 w-full" />
-              ) : logs.length === 0 ? (
-                <EmptyState title="No requests yet" hint="Gateway calls from your editor appear here once you use a key." />
               ) : (
-                <ul className="flex flex-col divide-y divide-border/60">
-                  {logs.map((row, i) => {
-                    const line = logRow(row);
-                    return (
-                      <li key={String(row.id ?? i)} className="flex items-center gap-3 py-2.5 text-sm">
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate font-medium">{line.title}</div>
-                          {line.meta && <div className="truncate text-xs text-muted-foreground">{line.meta}</div>}
-                        </div>
-                        {line.status && (
-                          <Badge variant={/^(2\d\d|ok|success|succeeded)$/i.test(line.status) ? "soft" : "destructive"}>
-                            {line.status}
-                          </Badge>
-                        )}
-                        {line.time && <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{line.time}</span>}
-                      </li>
-                    );
-                  })}
-                </ul>
+                <div className="space-y-3">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <p className="text-xs text-muted-foreground">{logsPagination?.total.toLocaleString() ?? logs.length} request records · latest page first</p>
+                    <Input aria-label="Search request history" placeholder="Search model, endpoint, key, status…" value={logSearch} onChange={(event) => setLogSearch(event.target.value)} className="sm:max-w-xs" />
+                  </div>
+                  {!filteredLogs.length ? <EmptyState title={logs.length ? "No matching requests" : "No requests yet"} hint={logs.length ? "Try changing date range or search terms." : "Gateway calls from your editor appear here once you use a key."} /> : (
+                    <div className="overflow-x-auto rounded-xl border border-border/70">
+                      <table className="w-full min-w-[720px] text-left text-sm">
+                        <thead className="bg-muted/60 text-xs text-muted-foreground"><tr><th className="px-3 py-2.5 font-medium">Date</th><th className="px-3 py-2.5 font-medium">Model</th><th className="px-3 py-2.5 font-medium">Endpoint</th><th className="px-3 py-2.5 font-medium">API key</th><th className="px-3 py-2.5 text-right font-medium">Input / output</th><th className="px-3 py-2.5 text-right font-medium">Duration</th><th className="px-3 py-2.5 text-right font-medium">Status</th></tr></thead>
+                        <tbody className="divide-y divide-border/60">{filteredLogs.map((row, index) => {
+                          const key = row.apiKey as { label?: string } | undefined;
+                          const input = Number(row.inputTokens ?? 0);
+                          const output = Number(row.outputTokens ?? 0);
+                          const duration = Number(row.durationMs);
+                          return <tr key={String(row.publicId ?? row.id ?? index)} className="hover:bg-muted/30">
+                            <td className="whitespace-nowrap px-3 py-2.5 text-xs text-muted-foreground">{fmtDateTime(row.createdAt ?? row.created_at)}</td>
+                            <td className="max-w-48 truncate px-3 py-2.5 font-medium" title={String(row.model ?? "Unknown")}>{String(row.model ?? "Unknown")}</td>
+                            <td className="px-3 py-2.5 text-xs">{String(row.endpoint ?? "–")}{row.stream === true ? " · stream" : ""}</td>
+                            <td className="max-w-36 truncate px-3 py-2.5 text-xs" title={key?.label}>{key?.label ?? "–"}</td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right text-xs tabular-nums">{input.toLocaleString()} / {output.toLocaleString()}</td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right text-xs tabular-nums">{Number.isFinite(duration) ? `${(duration / 1000).toFixed(1)}s` : "–"}</td>
+                            <td className="px-3 py-2.5 text-right"><Badge variant={isGatewaySuccess(row.status ?? row.statusCode) ? "soft" : "destructive"}>{String(row.status ?? row.statusCode ?? "unknown")}</Badge></td>
+                          </tr>;
+                        })}</tbody>
+                      </table>
+                    </div>
+                  )}
+                  {logsPagination && logsPagination.totalPages > 1 && <div className="flex items-center justify-between"><span className="text-xs text-muted-foreground">Page {logsPagination.page} of {logsPagination.totalPages}</span><div className="flex gap-2"><Button variant="outline" size="sm" disabled={logsPage <= 1 || loading} onClick={() => setLogsPage((page) => page - 1)}>Previous</Button><Button variant="outline" size="sm" disabled={logsPage >= logsPagination.totalPages || loading} onClick={() => setLogsPage((page) => page + 1)}>Next</Button></div></div>}
+                </div>
               )}
             </TabsContent>
           </Tabs>
@@ -1672,7 +1859,7 @@ export function ToolsPage({
   const currentTool = TOOLS.find((t) => t.id === activeTool && (isAdmin || !t.adminOnly)) ?? null;
 
   return (
-    <div className="flex h-full min-h-full flex-col">
+    <div className="flex min-h-full flex-col">
       <PageHeader
         title="AI Tools"
         subtitle={isAdmin ? "Semua tool PPE langsung dari dashboard, plus Coding Portal keys." : "Tool PPE yang tersedia untuk akun kamu."}
