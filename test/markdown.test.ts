@@ -26,4 +26,14 @@ describe("normalizeMarkdown", () => {
     assert.equal(normalizeMarkdown("2*3 = 6"), "2*3 = 6");
     assert.equal(normalizeMarkdown("a*b*c"), "a*b*c");
   });
+
+  it("converts LaTeX bracket delimiters to dollar math", () => {
+    assert.equal(normalizeMarkdown("rumus \\(e^{i\\pi}+1=0\\) benar"), "rumus $e^{i\\pi}+1=0$ benar");
+    assert.equal(normalizeMarkdown("\\[\\frac{a}{b}\\]"), "\n$$\n\\frac{a}{b}\n$$\n");
+  });
+
+  it("keeps math delimiters inside fenced code untouched", () => {
+    const code = "```latex\n\\(x^2\\)\n```";
+    assert.equal(normalizeMarkdown(code), code);
+  });
 });

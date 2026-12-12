@@ -1,8 +1,11 @@
 import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
 import { Check, Copy } from "lucide-react";
 import { normalizeMarkdown } from "@/lib/markdown";
+import "katex/dist/katex.min.css";
 
 /**
  * Render markdown dari AI tanpa HTML mentah: react-markdown meng-escape HTML
@@ -97,8 +100,12 @@ const components: Components = {
 
 export function Markdown({ content }: { content: string }) {
   return (
-    <div className="markdown text-sm leading-relaxed text-foreground [&_pre_code]:rounded-none [&_pre_code]:bg-transparent [&_pre_code]:p-0">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+    <div className="markdown text-sm leading-relaxed text-foreground [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden [&_.katex-display]:py-1 [&_pre_code]:rounded-none [&_pre_code]:bg-transparent [&_pre_code]:p-0">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: false }]]}
+        components={components}
+      >
         {normalizeMarkdown(content)}
       </ReactMarkdown>
     </div>
