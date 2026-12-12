@@ -59,6 +59,13 @@ import { useIsAdmin } from "@/lib/me";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { buildGatewayDailyUsage, isGatewaySuccess, summarizeGatewayLogs } from "@/lib/gateway";
+import {
+  formatAskUserAnswer,
+  looksLikeAskUser,
+  parseAskUser,
+  type AskUserEnvelope,
+  type AskUserQuestion,
+} from "@/lib/askUser";
 
 const Markdown = lazy(() => import("@/components/Markdown").then((module) => ({ default: module.Markdown })));
 
@@ -1054,6 +1061,100 @@ function TypingDots() {
   );
 }
 
+/** Kartu klarifikasi: PPE mengirim pertanyaan pilihan sebagai envelope JSON. */
+function AskUserCard({
+  envelope,
+  message,
+  disabled,
+  onAnswer,
+}: {
+  envelope: AskUserEnvelope;
+  message: string;
+  disabled: boolean;
+  onAnswer: (text: string) => void;
+}) {
+  const [answers, setAnswers] = useState<Record<string, string[]>>({});
+  const [custom, setCustom] = useState<Record<string, string>>({});
+  const pick = (q: AskUserQuestion, label: string) =>
+    setAnswers((prev) => {
+      const current = prev[q.id] ?? [];
+      const next = q.multiSelect
+        ? current.includes(label)
+          ? current.filter((x) => x !== label)
+          : [...current, label]
+        : [label];
+      return { ...prev, [q.id]: next };
+    });
+  const ready = envelope.questions.some(
+    (q) => (answers[q.id] ?? []).length > 0 || (custom[q.id] ?? "").trim().length > 0,
+  );
+  return (
+    <div className="rounded-2xl border border-amber-500/30 bg-amber-500/[0.04] p-4">
+      {message && <p className="mb-3 text-sm text-foreground">{message}</p>}
+      <div className="flex flex-col gap-4">
+        {envelope.questions.map((q) => {
+          const chosen = answers[q.id] ?? [];
+          return (
+            <div key={q.id} className="flex flex-col gap-2">
+              <div>
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400">
+                  {q.header || q.id}
+                  {q.multiSelect ? " · pilih beberapa" : ""}
+                </div>
+                {q.question && <p className="text-sm text-foreground">{q.question}</p>}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {(q.options ?? []).map((opt) => {
+                  const active = chosen.includes(opt.label);
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => pick(q, opt.label)}
+                      aria-pressed={active}
+                      className={cn(
+                        "rounded-xl border px-3 py-2 text-left transition disabled:opacity-50",
+                        active
+                          ? "border-amber-500/60 bg-amber-500/10"
+                          : "border-border bg-background hover:border-amber-500/40",
+                      )}
+                    >
+                      <div className="text-xs font-medium text-foreground">{opt.label}</div>
+                      {opt.description && (
+                        <div className="text-[11px] leading-snug text-muted-foreground">{opt.description}</div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              {q.allowCustom && (
+                <Input
+                  value={custom[q.id] ?? ""}
+                  onChange={(e) => setCustom((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                  placeholder="Atau tulis jawaban sendiri…"
+                  aria-label={`Custom answer for ${q.header || q.id}`}
+                  disabled={disabled}
+                  className="h-8 rounded-lg text-xs"
+                />
+              )}
+            </div>
+          );
+        })}
+        <Button
+          type="button"
+          size="sm"
+          disabled={disabled || !ready}
+          onClick={() => onAnswer(formatAskUserAnswer(envelope, answers, custom))}
+          className="self-start rounded-full bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-40"
+        >
+          Send answer
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 const ATTACH_MAX_BYTES = 6 * 1024 * 1024;
 const ATTACH_MAX_FILES = 4;
 const ATTACH_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,application/pdf";
@@ -1334,7 +1435,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
         if (last?.role === "assistant") {
           next[next.length - 1] = {
             ...last,
-            content: replyRes.reply || streamed || "(empty response)",
+            content: replyRes.reply || streamed || "_The model returned no text for this message. Try resending, or attach a different file._",
             generatedFiles: replyRes.files ?? [],
           };
         }
@@ -1366,8 +1467,28 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
     toast.success("Transcript exported", `${messages.length} messages`);
   }
   const dragDepth = useRef(0);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const addFilesRef = useRef(addFiles);
+  addFilesRef.current = addFiles;
+  useEffect(() => {
+    // Paste event hanya sampai ke elemen fokus, jadi dengarkan dokumen lalu batasi ke panel ini.
+    const onPaste = (e: ClipboardEvent) => {
+      const root = rootRef.current;
+      if (!root || !(e.target instanceof Node) || !root.contains(e.target)) return;
+      const files = Array.from(e.clipboardData?.items ?? [])
+        .filter((item) => item.kind === "file")
+        .map((item) => item.getAsFile())
+        .filter((f): f is File => !!f);
+      if (files.length === 0) return;
+      e.preventDefault();
+      void addFilesRef.current(files);
+    };
+    document.addEventListener("paste", onPaste);
+    return () => document.removeEventListener("paste", onPaste);
+  }, []);
   return (
     <div
+      ref={rootRef}
       className="relative grid min-h-0 flex-1 grid-cols-1 gap-4 grid-rows-[auto_minmax(0,1fr)] lg:grid-cols-[240px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]"
       onDragEnter={(e) => {
         if (!e.dataTransfer.types.includes("Files")) return;
@@ -1522,6 +1643,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
               <>
                 {messages.map((m, idx) => {
                   const attachments = filesOf(m);
+                  const ask = m.role === "assistant" ? parseAskUser(m.content ?? "") : null;
                   return m.role === "user" ? (
                     <div key={m.id ?? idx} className="group flex justify-end">
                       <div className="flex max-w-[82%] flex-col items-end gap-2">
@@ -1551,15 +1673,27 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
                     </div>
                   ) : sending && idx === messages.length - 1 && !(m.content ?? "").trim() ? (
                     <TypingDots key={m.id ?? idx} />
+                  ) : sending && idx === messages.length - 1 && looksLikeAskUser(m.content ?? "") ? (
+                    <TypingDots key={m.id ?? idx} />
                   ) : (
                     <div key={m.id ?? idx} className="group flex items-start gap-3.5">
                       <div className="mt-0.5 grid size-7 shrink-0 place-content-center rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400">
                         <Sparkles className="size-3.5" />
                       </div>
                       <div className="min-w-0 flex-1 space-y-1.5">
-                        <Suspense fallback={<div className="h-6 w-32 animate-pulse rounded bg-muted" aria-label="Rendering response" />}>
-                          <Markdown content={m.content ?? ""} />
-                        </Suspense>
+                        {ask && (
+                          <AskUserCard
+                            envelope={ask.envelope}
+                            message={ask.message}
+                            disabled={sending}
+                            onAnswer={(text) => void sendMessage(text)}
+                          />
+                        )}
+                        {!ask && (
+                          <Suspense fallback={<div className="h-6 w-32 animate-pulse rounded bg-muted" aria-label="Rendering response" />}>
+                            <Markdown content={m.content ?? ""} />
+                          </Suspense>
+                        )}
                         {attachments.length > 0 && (
                           <div className="flex flex-wrap gap-2 pt-1">
                             {attachments.map((f, i) => (
