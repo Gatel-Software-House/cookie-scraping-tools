@@ -72,7 +72,7 @@ HTTPS (nginx/caddy reverse proxy), set `COOKIE_SECURE=true` in `.env`.
 
 ## Why sign-in does not use a browser (Playwright)
 
-`premiumportal.id` sits behind **Cloudflare bot management**, which blocks the
+`portal.example.com` sits behind **Cloudflare bot management**, which blocks the
 sign-in request (a Next.js Server Action with a `next-action` header) when it
 comes from an automated Chromium. This was confirmed by direct testing: both
 headless and headed Playwright received a 403 "Just a moment..." on exactly the
@@ -98,10 +98,10 @@ on stdin, not as CLI arguments, so they don't show up in the process list.
 
 ## Per-app cookies (Netflix, Canva, ChatGPT, etc.)
 
-Found by reverse engineering the official "Premium Portal Extension"
+Found by reverse engineering the official browser extension
 (`static/background/index.js`, deobfuscated by hand — see the history of
 `scripts/apps_client.py`): there is a separate backend,
-**`consumer-api.premiumportal.id`**, called with
+**`consumer-api.portal.example.com`**, called with
 `Authorization: Bearer <accessToken>`:
 
 - `GET /extensions/init/full` — a catalog of about 80 apps and their `items[]`
@@ -118,7 +118,7 @@ item at once could get the account banned.
 
 Not every app uses `targetType: "cookies"`. There are also `"autofill"` and
 `"list"` (see below), and `"link"` — most `"link"` apps are just direct links,
-but some (Gemini AI, Vision+) point to `premiumportal.id/manual-account/{service}`
+but some (Gemini AI, Vision+) point to `portal.example.com/manual-account/{service}`
 and expose every catalog slot's credentials through the consumer-api (see
 [Manual accounts](#manual-accounts-gemini-ai-vision)).
 
@@ -147,7 +147,7 @@ as cookies.
 ## Shared accounts (Bloomberg, Consensus, Picsart, etc.)
 
 `targetType: "list"` apps share a small pool of accounts for everyone, shown on
-premiumportal.id itself at `/list-account/{slug}` — a different mechanism from
+portal.example.com itself at `/list-account/{slug}` — a different mechanism from
 the extension entirely: it's a Next.js **Server Action** (`getListAccount`),
 called the same way the sign-in action is (see
 [Why sign-in does not use a browser](#why-sign-in-does-not-use-a-browser-playwright)),
@@ -170,7 +170,7 @@ two: no automatic or bulk fetching.
 ## Manual accounts (Gemini AI, Vision+)
 
 Some apps are listed with `targetType: "link"`, but their URL points to
-`premiumportal.id/manual-account/{service}` (for example Gemini AI and Vision+).
+`portal.example.com/manual-account/{service}` (for example Gemini AI and Vision+).
 The manual-account page has its own Next.js Server Actions (`useUserAccounts`):
 
 - `getUserAccounts(service)` — returns only the accounts currently assigned to
@@ -210,16 +210,16 @@ A live scan of the catalog shows the same endpoint works for **every
 
 `"cookies"` and `"list"` apps answer `400` from that endpoint, so they keep
 their own flow (cookies / shared account list). `"link"` apps whose URL is
-`premiumportal.id/downloader/{service}` use the downloader flow below; plain
+`portal.example.com/downloader/{service}` use the downloader flow below; plain
 info pages such as `info ChatGPT` (`/info/gptnew`) stay direct links.
 
 ## Downloader apps (Creative-Fabrica, Pngtree, Slidesdocs, etc.)
 
-Some `"link"` apps point to `premiumportal.id/downloader/{service}` and have 0
+Some `"link"` apps point to `portal.example.com/downloader/{service}` and have 0
 catalog items. They are not cookie apps: the portal downloads an asset for you.
 Reverse-engineered from the page's JS chunks; the page
 uses four Next.js Server Actions, all called against
-`premiumportal.id/downloader/{service}` with the same `accessToken` cookie:
+`portal.example.com/downloader/{service}` with the same `accessToken` cookie:
 
 - `getDownloaderServiceAction(service)` -> `{_id, name, url, image, status, limit}`
 - `checkDownloaderLimitAction(serviceId)` -> `{used, limit, serviceAvailable}`
@@ -248,24 +248,24 @@ pick an item, click **Get**, copy/download the cookie JSON. It is also included
 in the cookie backup/refresh jobs. `"local"` items do **not** support
 `/items/creds/single/{itemId}` (`400`, "Tipe tidak didukung untuk credentials").
 
-## Turnitin / Similarity Checker (Premium Portal Extended)
+## Turnitin / Similarity Checker (Nimbus Extended)
 
-Reverse-engineered from `Extension - Premium Portal Extended 1.0.1`
-(`ppe.premiumportal.id/dashboard`, `/tools` -> `Similarity Checker`
-`/similarity-checker`) and `premiumportal.id/turnitin`:
+Reverse-engineered from the official similarity-checker extension
+(`ppe.portal.example.com/dashboard`, `/tools` -> `Similarity Checker`
+`/similarity-checker`) and `portal.example.com/turnitin`:
 
-- `Turnitins.ai` in the app catalog points to `premiumportal.id/turnitinsai`,
+- `Turnitins.ai` in the app catalog points to `portal.example.com/turnitinsai`,
   and `/items/creds/single/{itemId}` returns only placeholder values
   (`admin@admin.com` / `12345678`).
-- The live checker runs on **`https://ppe.premiumportal.id/dashboard/similarity-checker`**
+- The live checker runs on **`https://ppe.portal.example.com/dashboard/similarity-checker`**
   using the same `accessToken` cookie via Next.js Server Actions:
   - `getSimilarityPointsAction()` -> monthly remaining points
   - `listSimilarityHistoryAction({ page, limit })` -> check history & report paths
   - `createSimilarityAction(FormData)` -> `.pdf`/`.docx` upload (`1_file`, `1_mode`,
     `1_includeLogo`, `1_includeQuotes`, `1_includeBilbiograpy`)
-  - `getSimilarityProgressAction(id)` -> live percentage & final CDN report (`cdn-ppe.premiumportal.id/be/...`)
+  - `getSimilarityProgressAction(id)` -> live percentage & final CDN report (`cdn-ppe.portal.example.com/be/...`)
 - Accounts without an active PPE subscription redirect to `/pages/non-subs` and
-  automatically fall back to `https://premiumportal.id/turnitinsai`
+  automatically fall back to `https://portal.example.com/turnitinsai`
   (`getTurnitinsAIUserQuota`, `getTurnitinsAIDocuments`, `submitTurnitinsAI`),
   which also supports `.doc`, `.ppt`, and `.pptx`.
 
@@ -280,7 +280,7 @@ Accessible to both **admin** and **user** roles:
 - Shows PPE R2 storage quota (`listStorageAction`); existing CDN asset and storage link
   lists (`listUploadsAction`, `listStorageAction` files) and delete actions are admin-only.
 - Uploads permitted media assets (`presignUploadAction` -> R2 `PUT` -> `completeUploadAction`)
-  and returns the public `cdn-ppe.premiumportal.id` URL (`png`, `jpg`, `webp`, `gif` up to
+  and returns the public `cdn-ppe.portal.example.com` URL (`png`, `jpg`, `webp`, `gif` up to
   10 MB; `mp4`, `webm`, `mov`, `mp3`, `m4a`, `wav`, `ogg` up to 100 MB, enforced by the
   PPE backend).
 
@@ -288,15 +288,15 @@ Accessible to both **admin** and **user** roles:
 
 | Prefix | Used for |
 | --- | --- |
-| `https://cdn-ppe.premiumportal.id/be` | PPE generated documents/reports (`NEXT_PUBLIC_CDN_URL`, `PPE_CDN`) |
-| `https://cdn-ppe.premiumportal.id/be/reports/...` | Similarity-checker report PDFs on PPE |
-| `https://cdn-ppe.premiumportal.id/similarity-checker/<userId>/<file>.pdf` | Similarity-checker final report PDFs (registered in storage when the worker succeeds, otherwise orphaned) |
-| `https://cdn-ppe.premiumportal.id/file-translator/<userId>/<file>` | File Translator output documents (always registered in storage with service `translator`, so deletable) |
-| `https://cdn-ppe.premiumportal.id/presentation/user-uploads/<userId>/<uuid>.<ext>` | PPE presentation/asset uploads (R2 public bucket, **no** `/be`) |
-| `https://cdn.premiumportal.id/be` | Main portal generated documents/reports (`PP_CDN`) |
-| `https://cdn.premiumportal.id/be/reports/...` | Turnitins.ai report PDFs |
-| `https://cdn.premiumportal.id/be/uploads/types/...` | App/catalog logos |
-| `https://<account-id>.r2.cloudflarestorage.com/ppestorage/...` | Temporary presigned S3/R2 download URL returned by the storage API (not a permanent link) |
+| `https://cdn-ppe.portal.example.com/be` | PPE generated documents/reports (`NEXT_PUBLIC_CDN_URL`, `PPE_CDN`) |
+| `https://cdn-ppe.portal.example.com/be/reports/...` | Similarity-checker report PDFs on PPE |
+| `https://cdn-ppe.portal.example.com/similarity-checker/<userId>/<file>.pdf` | Similarity-checker final report PDFs (registered in storage when the worker succeeds, otherwise orphaned) |
+| `https://cdn-ppe.portal.example.com/file-translator/<userId>/<file>` | File Translator output documents (always registered in storage with service `translator`, so deletable) |
+| `https://cdn-ppe.portal.example.com/presentation/user-uploads/<userId>/<uuid>.<ext>` | PPE presentation/asset uploads (R2 public bucket, **no** `/be`) |
+| `https://cdn.portal.example.com/be` | Main portal generated documents/reports (`PP_CDN`) |
+| `https://cdn.portal.example.com/be/reports/...` | Turnitins.ai report PDFs |
+| `https://cdn.portal.example.com/be/uploads/types/...` | App/catalog logos |
+| `https://<account-id>.r2.cloudflarestorage.com/nimbusstorage/...` | Temporary presigned S3/R2 download URL returned by the storage API (not a permanent link) |
 
 ### Real server-side delete
 
@@ -322,10 +322,10 @@ read-only:
 
 | Prefix | Why it cannot be deleted |
 | --- | --- |
-| `cdn-ppe.premiumportal.id/be/reports/...`, `cdn-ppe.premiumportal.id/similarity-checker/...` | Similarity reports are only exposed by `listSimilarityHistoryAction`/`getSimilarityDetailAction`. Deleting the history row (`deleteHistoryAction`, `deleteBulkHistoryAction`) returns success but the PDF stays reachable (verified with a cache-busted `GET`, still `200`). If the worker also registered the PDF as a storage row (service `similarity-checker`, seen on one of two probes) the normal storage delete removes it; otherwise there is no endpoint. |
-| `cdn.premiumportal.id/be/reports/...`, `cdn.premiumportal.id/be/uploads/tii/final/...` | Turnitins.ai exposes only `isTurnitinAIActive`, `getTurnitinsAIUserQuota`, `getTurnitinsAIDocuments`, `submitTurnitinsAI`. There is no delete action, and a raw `DELETE` on the CDN URL returns S3 `AccessDenied`. |
-| `cdn.premiumportal.id/be/uploads/types/...` | Static app/catalog logos, not owned by an account and not listed by any API. |
-| Main portal (`premiumportal.id`) | Has no storage/presentation API at all (`/dashboard/setting` and `/dashboard/presentation` return `404`). |
+| `cdn-ppe.portal.example.com/be/reports/...`, `cdn-ppe.portal.example.com/similarity-checker/...` | Similarity reports are only exposed by `listSimilarityHistoryAction`/`getSimilarityDetailAction`. Deleting the history row (`deleteHistoryAction`, `deleteBulkHistoryAction`) returns success but the PDF stays reachable (verified with a cache-busted `GET`, still `200`). If the worker also registered the PDF as a storage row (service `similarity-checker`, seen on one of two probes) the normal storage delete removes it; otherwise there is no endpoint. |
+| `cdn.portal.example.com/be/reports/...`, `cdn.portal.example.com/be/uploads/tii/final/...` | Turnitins.ai exposes only `isTurnitinAIActive`, `getTurnitinsAIUserQuota`, `getTurnitinsAIDocuments`, `submitTurnitinsAI`. There is no delete action, and a raw `DELETE` on the CDN URL returns S3 `AccessDenied`. |
+| `cdn.portal.example.com/be/uploads/types/...` | Static app/catalog logos, not owned by an account and not listed by any API. |
+| Main portal (`portal.example.com`) | Has no storage/presentation API at all (`/dashboard/setting` and `/dashboard/presentation` return `404`). |
 
 The `/cdn` page therefore lists only PPE storage files and presentation
 uploads, because those are the only records whose R2 objects can actually be
