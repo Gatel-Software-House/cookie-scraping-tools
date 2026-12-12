@@ -334,18 +334,27 @@ describe("Apps search and per-app export", () => {
     assert.equal(settingsRes.status, 200);
     const settings = (await settingsRes.json()) as { fetchDelaySec: number; minFetchDelaySec: number; maxFetchDelaySec: number };
     assert.equal(settings.fetchDelaySec, 30);
+    assert.equal(settings.minFetchDelaySec, 0);
 
     const badDelay = await fetch(`${baseUrl}/api/settings/worker`, {
       method: "PUT",
       headers: { Cookie: adminCookie, "Content-Type": "application/json" },
-      body: JSON.stringify({ fetchDelaySec: 1 }),
+      body: JSON.stringify({ fetchDelaySec: -1 }),
     });
     assert.equal(badDelay.status, 400);
 
+    const updateDelay = await fetch(`${baseUrl}/api/settings/worker`, {
+      method: "PUT",
+      headers: { Cookie: adminCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ fetchDelaySec: 5 }),
+    });
+    assert.equal(updateDelay.status, 200);
+
     const jobStatus0 = (await (
       await fetch(`${baseUrl}/api/accounts/${activeAccId}/fetch-job`, { headers: { Cookie: userCookie } })
-    ).json()) as { delaySec: number; job: unknown };
-    assert.equal(jobStatus0.delaySec, 30);
+    ).json()) as { delaySec: number; minDelaySec: number; job: unknown };
+    assert.equal(jobStatus0.delaySec, 5);
+    assert.equal(jobStatus0.minDelaySec, 0);
 
     // Start a server-side fetch job for QuillBot (qb-2 is unfetched; qb-1 already saved).
     const startRes = await fetch(`${baseUrl}/api/accounts/${activeAccId}/fetch-job/start`, {
@@ -356,7 +365,7 @@ describe("Apps search and per-app export", () => {
     assert.equal(startRes.status, 200);
     const started = (await startRes.json()) as { ok: true; job: { id: string; delaySec: number; status: string; totalItems: number } };
     assert.equal(started.ok, true);
-    assert.equal(started.job.delaySec, 30);
+    assert.equal(started.job.delaySec, 5);
     assert.equal(started.job.totalItems, 2);
 
     // Cancel or let it finish quickly; either way job endpoint returns clean status.
@@ -391,13 +400,14 @@ describe("Apps search and per-app export", () => {
     const refreshRes = await fetch(`${baseUrl}/api/accounts/${activeAccId}/fetch-job/start`, {
       method: "POST",
       headers: { Cookie: userCookie, "Content-Type": "application/json" },
-      body: JSON.stringify({ appId: "app-netflix", source: "live", kind: "cookies", refresh: true }),
+      body: JSON.stringify({ appId: "app-netflix", source: "live", kind: "cookies", refresh: true, delaySec: 2 }),
     });
     assert.equal(refreshRes.status, 200);
-    const refreshBody = (await refreshRes.json()) as { ok: true; job: { refresh: boolean; totalItems: number } };
+    const refreshBody = (await refreshRes.json()) as { ok: true; job: { refresh: boolean; totalItems: number; delaySec: number } };
     assert.equal(refreshBody.ok, true);
     assert.equal(refreshBody.job.refresh, true);
     assert.equal(refreshBody.job.totalItems, 1);
+    assert.equal(refreshBody.job.delaySec, 2);
 
     await fetch(`${baseUrl}/api/accounts/${activeAccId}/fetch-job/cancel`, {
       method: "POST",

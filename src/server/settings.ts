@@ -51,7 +51,7 @@ export function setAccountCheckIntervalSec(sec: number): number {
   return intervalSec;
 }
 
-/** Jeda antar request fetch-all di background worker (detik: 5 .. 900, default 30). */
+/** Jeda antar request fetch-all di background worker (detik: 0 .. 900, default 30). */
 export const FETCH_DELAY_MIN_SEC = config.backup.minDelaySec;
 export const FETCH_DELAY_MAX_SEC = config.backup.maxDelaySec;
 
@@ -61,7 +61,7 @@ const clampFetchDelay = (sec: number) => Math.min(Math.max(Math.floor(sec), FETC
 
 export function getFetchDelaySec(): number {
   const stored = getKv(FETCH_DELAY_KEY);
-  if (stored && Number.isFinite(Number(stored))) return clampFetchDelay(Number(stored));
+  if (stored !== null && stored !== "" && Number.isFinite(Number(stored))) return clampFetchDelay(Number(stored));
   return config.backup.delaySec;
 }
 

@@ -111,7 +111,7 @@ export const config = {
     // Jeda antar request saat job backup app cookie berjalan, supaya tidak
     // terlihat seperti bot yang menembak provider berturut-turut.
     delaySec: num(env.BACKUP_DELAY_SEC, 30),
-    minDelaySec: 5,
+    minDelaySec: 0,
     maxDelaySec: 900,
     // Batas percobaan ambil cookie per akun portal + app dalam 24 jam
     // (mis. Netflix: 10 akun/24 jam). Berlaku untuk backup otomatis; percobaan

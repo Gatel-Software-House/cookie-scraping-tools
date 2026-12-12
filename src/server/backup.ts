@@ -332,7 +332,7 @@ async function runBackup(target: BackupJob, opts: StartBackupOptions) {
     /** Jeda diterapkan sebelum request ke-2 dan seterusnya. */
     let requests = 0;
     const pace = async () => {
-      if (requests > 0) {
+      if (requests > 0 && opts.delaySec > 0) {
         target.nextRunAt = now() + opts.delaySec;
         target.updatedAt = now();
         await sleep(opts.delaySec * 1000);
