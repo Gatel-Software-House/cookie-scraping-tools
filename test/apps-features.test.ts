@@ -370,5 +370,39 @@ describe("Apps search and per-app export", () => {
     ).json()) as { job: { id: string; status: string } | null };
     assert.ok(afterJob.job);
     assert.equal(afterJob.job.id, started.job.id);
+
+    // Wait briefly for the background job to exit cleanly after cancel.
+    for (let i = 0; i < 20; i++) {
+      const s = (await (
+        await fetch(`${baseUrl}/api/accounts/${activeAccId}/fetch-job`, { headers: { Cookie: userCookie } })
+      ).json()) as { job: { status: string } | null };
+      if (s.job?.status !== "running") break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    // app-netflix has nf-1 already saved and nf-2 hidden in live: refresh=false rejects, refresh=true starts.
+    const alreadySaved = await fetch(`${baseUrl}/api/accounts/${activeAccId}/fetch-job/start`, {
+      method: "POST",
+      headers: { Cookie: userCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ appId: "app-netflix", source: "live", kind: "cookies", refresh: false }),
+    });
+    assert.equal(alreadySaved.status, 400);
+
+    const refreshRes = await fetch(`${baseUrl}/api/accounts/${activeAccId}/fetch-job/start`, {
+      method: "POST",
+      headers: { Cookie: userCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ appId: "app-netflix", source: "live", kind: "cookies", refresh: true }),
+    });
+    assert.equal(refreshRes.status, 200);
+    const refreshBody = (await refreshRes.json()) as { ok: true; job: { refresh: boolean; totalItems: number } };
+    assert.equal(refreshBody.ok, true);
+    assert.equal(refreshBody.job.refresh, true);
+    assert.equal(refreshBody.job.totalItems, 1);
+
+    await fetch(`${baseUrl}/api/accounts/${activeAccId}/fetch-job/cancel`, {
+      method: "POST",
+      headers: { Cookie: userCookie, "Content-Type": "application/json" },
+      body: "{}",
+    });
   });
 });

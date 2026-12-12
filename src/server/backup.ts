@@ -62,6 +62,7 @@ export interface BackupJob {
   scopeAppId: string | null;
   source: CatalogSource;
   kind: FetchJobKind;
+  refresh: boolean;
   /** Akun aktif yang punya app bertipe cookie/creds. */
   accounts: number;
   /** Jumlah app (akun+app) yang dipindai. */
@@ -183,6 +184,8 @@ export interface FetchJobScope {
   appId?: string;
   source?: CatalogSource;
   kind?: FetchJobKind;
+  /** True = muat ulang juga item yang sudah punya cookie/kredensial tersimpan. */
+  refresh?: boolean;
 }
 
 /**
@@ -194,6 +197,7 @@ export function getBackupPreview(delaySec: number, dailyCap: number, scope: Fetc
   const apps = new Set<string>();
   const source = scope.source ?? "live";
   const kind = scope.kind ?? "cookies";
+  const refresh = !!scope.refresh;
   let items = 0;
   let ready = 0;
   let fetchable = 0;
@@ -211,7 +215,7 @@ export function getBackupPreview(delaySec: number, dailyCap: number, scope: Fetc
       for (const item of appItems) {
         items++;
         const saved = kind === "creds" ? item.has_creds > 0 : hasItemSnapshot(acct.id, item.item_id);
-        if (saved) {
+        if (saved && !refresh) {
           ready++;
           continue;
         }
@@ -255,6 +259,7 @@ export function startBackup(opts: StartBackupOptions): { ok: true; job: BackupJo
 
   const source = opts.source ?? "live";
   const kind = opts.kind ?? "cookies";
+  const refresh = !!opts.refresh;
   const preview = getBackupPreview(opts.delaySec, opts.dailyCap, opts);
   if (!preview.items) {
     return {
@@ -279,6 +284,7 @@ export function startBackup(opts: StartBackupOptions): { ok: true; job: BackupJo
     scopeAppId: opts.appId ?? null,
     source,
     kind,
+    refresh,
     accounts: preview.accounts,
     apps: preview.apps,
     totalItems: preview.items,
@@ -309,6 +315,18 @@ function pushResult(target: BackupJob, result: BackupItemResult) {
   target.updatedAt = now();
 }
 
+function sortItemsForRefresh(items: PortalItemRow[], accountId: string, kind: FetchJobKind): PortalItemRow[] {
+  const rank = (it: PortalItemRow) => {
+    const saved = kind === "creds" ? it.has_creds > 0 : hasItemSnapshot(accountId, it.item_id);
+    if (!saved) return 0;
+    const err = kind === "creds" ? it.last_creds_error : it.last_error;
+    if (err) return 1;
+    return 2;
+  };
+  const fetchedAt = (it: PortalItemRow) => (kind === "creds" ? it.last_creds_fetched_at : it.last_fetched_at) ?? 0;
+  return [...items].sort((a, b) => rank(a) - rank(b) || fetchedAt(a) - fetchedAt(b));
+}
+
 async function runBackup(target: BackupJob, opts: StartBackupOptions) {
   try {
     /** Jeda diterapkan sebelum request ke-2 dan seterusnya. */
@@ -325,6 +343,7 @@ async function runBackup(target: BackupJob, opts: StartBackupOptions) {
 
     const source = opts.source ?? "live";
     const kind = opts.kind ?? "cookies";
+    const refresh = !!opts.refresh;
     let stoppedReason: string | null = null;
 
     for (const account of targetAccounts(opts.accountId)) {
@@ -343,7 +362,7 @@ async function runBackup(target: BackupJob, opts: StartBackupOptions) {
         let remaining = kind === "creds" ? Number.MAX_SAFE_INTEGER : Math.max(0, opts.dailyCap - countItemFetches(account.id, app.app_id, config.backup.capWindowSec));
         for (const item of listPortalItems(account.id, app.app_id, source)) {
           const saved = kind === "creds" ? item.has_creds > 0 : hasItemSnapshot(account.id, item.item_id);
-          if (saved) continue;
+          if (saved && !refresh) continue;
           if (remaining > 0) {
             needsFetch = true;
             break;
@@ -369,12 +388,13 @@ async function runBackup(target: BackupJob, opts: StartBackupOptions) {
       let consecutiveFail = 0;
       for (const app of apps) {
         if (cancelRequested || stoppedReason) break;
-        const items: PortalItemRow[] = listPortalItems(account.id, app.app_id, source);
+        const rawItems: PortalItemRow[] = listPortalItems(account.id, app.app_id, source);
+        const items = refresh ? sortItemsForRefresh(rawItems, account.id, kind) : rawItems;
         for (const item of items) {
           if (cancelRequested || stoppedReason) break;
 
           const saved = kind === "creds" ? item.has_creds > 0 : hasItemSnapshot(account.id, item.item_id);
-          if (saved) {
+          if (saved && !refresh) {
             target.existing++;
             target.completed++;
             target.updatedAt = now();

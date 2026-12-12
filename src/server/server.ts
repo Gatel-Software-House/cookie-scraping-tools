@@ -894,12 +894,13 @@ app.get<{ Params: { id: string } }>("/api/accounts/:id/fetch-job", USER, async (
 
 app.post<{
   Params: { id: string };
-  Body: { appId?: unknown; source?: unknown; kind?: unknown; delaySec?: unknown; dailyCap?: unknown };
+  Body: { appId?: unknown; source?: unknown; kind?: unknown; refresh?: unknown; delaySec?: unknown; dailyCap?: unknown };
 }>("/api/accounts/:id/fetch-job/start", USER, async (req, reply) => {
   const accountId = req.params.id;
   const appId = typeof req.body?.appId === "string" && req.body.appId.trim() ? req.body.appId.trim() : undefined;
   const source = req.body?.source === "backup" ? "backup" : "live";
   const kind = req.body?.kind === "creds" ? "creds" : "cookies";
+  const refresh = req.body?.refresh === true;
   const delaySec = readInt(req.body?.delaySec, defaultDelaySec());
   if (delaySec === null || delaySec < config.backup.minDelaySec || delaySec > config.backup.maxDelaySec) {
     reply.code(400);
@@ -912,7 +913,7 @@ app.post<{
       error: `Daily cap must be between ${config.backup.minAppDailyCap} and ${config.backup.maxAppDailyCap} per app per 24 hours`,
     };
   }
-  const res = startBackup({ accountId, appId, source, kind, delaySec, dailyCap });
+  const res = startBackup({ accountId, appId, source, kind, refresh, delaySec, dailyCap });
   if (!res.ok) {
     reply.code(res.error.includes("already running") ? 409 : 400);
     return { error: res.error };
@@ -921,7 +922,7 @@ app.post<{
     ok: true,
     accountId,
     itemId: appId,
-    message: `Fetch-all (${kind}, ${source}) started: ${res.job.totalItems} item(s), ${delaySec}s delay`,
+    message: `${refresh ? "Refresh-all" : "Fetch-all"} (${kind}, ${source}) started: ${res.job.totalItems} item(s), ${delaySec}s delay`,
   });
   return { ok: true, job: res.job };
 });
@@ -1007,6 +1008,7 @@ async function retryOnAuthError<T extends { ok: boolean; error?: string }>(
 function upstreamErrorStatus(err?: string): number {
   if (!err) return 502;
   if (/\bstatus 429\b|rate.?limit|too many/i.test(err)) return 429;
+  if (/\bstatus 405\b/i.test(err)) return 405;
   if (/\bstatus 403\b/i.test(err)) return 403;
   if (/\bstatus 400\b/i.test(err)) return 400;
   return 502;
