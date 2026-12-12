@@ -387,9 +387,12 @@ export interface PpeGrammarSuggestionDto {
 export interface PpeGrammarResultDto {
   status?: string;
   writing_quality?: number;
+  quality_label?: string;
+  /** Payload live memakai snake_case; correctedText hanya ada di jawaban lama. */
+  corrected_text?: string;
+  correctedText?: string;
   scores?: { grammar?: number; fluency?: number; clarity?: number; engagement?: number };
   suggestions?: PpeGrammarSuggestionDto[];
-  correctedText?: string;
 }
 
 export interface PpeParaphraseResultDto {
@@ -397,6 +400,8 @@ export interface PpeParaphraseResultDto {
   mode?: string;
   language?: string;
   originalText?: string;
+  /** Bentuk live: satu hasil di `result.text`, plus daftar `results[]` per mode. */
+  result?: { text?: string } | null;
   results?: { mode: string; text: string }[];
 }
 
@@ -408,11 +413,26 @@ export interface PpeChatHistoryItemDto {
   createdAt?: string;
 }
 
+/** Lampiran pesan (gambar/dokumen) yang diunggah pengguna atau dibuat AI. */
+export interface PpeChatFileDto {
+  id?: string;
+  name?: string;
+  filename?: string;
+  size?: number;
+  type?: string;
+  mimeType?: string;
+  url?: string;
+  downloadUrl?: string;
+}
 export interface PpeChatMessageDto {
   id?: string;
   role: string;
   content: string;
   createdAt?: string;
+  files?: PpeChatFileDto[];
+  generatedFiles?: PpeChatFileDto[];
+  fileUrls?: (string | PpeChatFileDto)[];
+  suggestions?: { label?: string; prompt?: string }[];
 }
 
 export interface PpePresentationProjectDto {
@@ -658,9 +678,16 @@ export const api = {
   ppeChatSend: (
     accountId: string,
     conversationId: string,
-    body: { content: string; model?: string; webSearch?: boolean; deepResearch?: boolean; thinking?: boolean },
+    body: {
+      content: string;
+      model?: string;
+      webSearch?: boolean;
+      deepResearch?: boolean;
+      thinking?: boolean;
+      files?: { name: string; mimeType: string; base64: string }[];
+    },
   ) =>
-    req<{ ok: true; reply: string }>(
+    req<{ ok: true; reply: string; files?: PpeChatFileDto[] }>(
       `/api/accounts/${accountId}/ppe/chat/conversations/${encodeURIComponent(conversationId)}/messages`,
       { method: "POST", body: JSON.stringify(body) },
     ),
@@ -671,10 +698,22 @@ export const api = {
   ppeCitationList: (accountId: string) =>
     req<{ ok: true; items: PpeChatHistoryItemDto[] }>(`/api/accounts/${accountId}/ppe/citation/conversations`),
   ppeCitationCreate: (accountId: string, title = "Research Session") =>
-    req<{ ok: true; conversation: { id?: string; conversationId?: string } }>(
+    req<{ ok: true; conversation: { id?: string; conversationId?: string; resultId?: string } }>(
       `/api/accounts/${accountId}/ppe/citation/conversations`,
       { method: "POST", body: JSON.stringify({ title }) },
     ),
+  ppeCitationSend: (
+    accountId: string,
+    conversationId: string,
+    body: { content: string; webSearch?: boolean; thinking?: boolean; files?: { name: string; mimeType: string; base64: string }[] },
+  ) =>
+    req<{ ok: true; reply: string; files?: PpeChatFileDto[] }>(
+      `/api/accounts/${accountId}/ppe/citation/conversations/${encodeURIComponent(conversationId)}/messages`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  /** Lampiran CDN PPE butuh sesi portal, jadi diunduh lewat backend. */
+  ppeAttachmentUrl: (accountId: string, url: string, name?: string) =>
+    `/api/accounts/${accountId}/ppe/attachment?url=${encodeURIComponent(url)}${name ? `&name=${encodeURIComponent(name)}` : ""}`,
   ppeCitationMessages: (accountId: string, conversationId: string) =>
     req<{ ok: true; messages: PpeChatMessageDto[] }>(
       `/api/accounts/${accountId}/ppe/citation/conversations/${encodeURIComponent(conversationId)}/messages`,

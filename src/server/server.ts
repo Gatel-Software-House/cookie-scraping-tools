@@ -78,6 +78,7 @@ import {
   fetchListAccountsLive,
   fetchManualAccountsLive,
   fetchDownloaderStatusLive,
+  fetchAttachmentLive,
   submitDownloaderRequestLive,
   fetchSimilarityAllLive,
   fetchSimilarityProgressLive,
@@ -1703,10 +1704,116 @@ async function callPpeTool(
   return res;
 }
 
-// 1. Coding Portal (AI Gateway)
+/** Batas lampiran chat: gambar & dokumen kecil, base64 ke Python sebagai satu payload. */
+const CHAT_ATTACH_MAX_BYTES = 6 * 1024 * 1024;
+const CHAT_ATTACH_MAX_FILES = 4;
+/**
+ * Kirim satu pesan ke AI Chat atau Research Assistant. Keduanya beda endpoint di
+ * portal (`/v1/chat` vs `/v1/citation-chat`): memakai endpoint yang salah dibalas
+ * 401 -> 502, yang dulu terjadi pada Research Assistant.
+ */
+async function sendAgentMessage(
+  req: FastifyRequest<{
+    Params: { id: string; conversationId: string };
+    Body: {
+      content?: string;
+      model?: string;
+      webSearch?: boolean;
+      deepResearch?: boolean;
+      thinking?: boolean;
+      files?: { name?: string; mimeType?: string; base64?: string }[];
+    };
+  }>,
+  reply: FastifyReply,
+  kind: "chat" | "research",
+) {
+  if (!SAFE_PPE_ID.test(req.params.conversationId)) {
+    reply.code(400);
+    return { error: "Invalid conversation id" };
+  }
+  const content = (req.body?.content ?? "").trim();
+  const inbound = Array.isArray(req.body?.files) ? req.body.files.slice(0, CHAT_ATTACH_MAX_FILES) : [];
+  const files: { name: string; mimeType: string; base64: string }[] = [];
+  let total = 0;
+  for (const f of inbound) {
+    if (typeof f?.base64 !== "string" || !f.base64) continue;
+    const bytes = Buffer.from(f.base64, "base64");
+    total += bytes.length;
+    if (!bytes.length || total > CHAT_ATTACH_MAX_BYTES) {
+      reply.code(400);
+      return { error: `Attachments must total at most ${CHAT_ATTACH_MAX_BYTES / (1024 * 1024)} MB.` };
+    }
+    files.push({
+      name: basename(f.name || "file").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 120) || "file",
+      mimeType: /^[\w.+-]+\/[\w.+-]+$/.test(f.mimeType ?? "") ? f.mimeType! : "application/octet-stream",
+      base64: bytes.toString("base64"),
+    });
+  }
+  if ((!content && files.length === 0) || content.length > 30_000) {
+    reply.code(400);
+    return { error: "Write a message or attach a file (max 30,000 characters)." };
+  }
+  return callPpeTool(
+    req,
+    reply,
+    req.params.id,
+    "ppe-chat-send",
+    {
+      conversationId: req.params.conversationId,
+      content,
+      kind,
+      files,
+      model: (req.body?.model ?? "auto").trim() || "auto",
+      webSearch: Boolean(req.body?.webSearch),
+      deepResearch: Boolean(req.body?.deepResearch),
+      thinking: Boolean(req.body?.thinking),
+    },
+    { logLabel: kind === "chat" ? "AI Chat message" : "Research Assistant message", timeoutMs: 180_000 },
+  );
+}
+/**
+ * Unduh lampiran percakapan (gambar/dokumen buatan AI atau yang diunggah) tanpa
+ * membocorkan CDN ke browser: CDN PPE menolak request tanpa sesi, jadi file
+ * diambil lewat sesi portal yang sudah login.
+ */
+app.get<{ Params: { id: string }; Querystring: { url?: string; name?: string } }>(
+  "/api/accounts/:id/ppe/attachment",
+  USER,
+  async (req, reply) => {
+    const raw = typeof req.query.url === "string" ? req.query.url : "";
+    const target = (() => {
+      try {
+        const u = new URL(raw);
+        return u.protocol === "https:" && u.host === "cdn-ppe.premiumportal.id" ? u : null;
+      } catch {
+        return null;
+      }
+    })();
+    if (!target) {
+      reply.code(400);
+      return { error: "Only CDN attachments can be downloaded." };
+    }
+    const accessToken = await portalAccessToken(req.params.id);
+    if (!accessToken) {
+      reply.code(409);
+      return { error: "No valid login session for this account yet. Wait for the worker to sign in." };
+    }
+    const res = await fetchAttachmentLive(accessToken, target.toString(), typeof req.query.name === "string" ? req.query.name : undefined);
+    if (res.ok === false) {
+      reply.code(upstreamErrorStatus(res.error));
+      return { error: res.error };
+    }
+    reply
+      .header("Content-Type", res.contentType)
+      .header("Content-Disposition", `attachment; filename="${res.fileName.replace(/["\\]/g, "")}"`)
+      .header("Cache-Control", "private, max-age=300");
+    return reply.send(Buffer.from(res.data, "base64"));
+  },
+);
+
+// 1. Coding Portal (AI Gateway) -- admin-only: role "user" tidak boleh punya API key.
 app.get<{ Params: { id: string }; Querystring: { page?: string; limit?: string } }>(
   "/api/accounts/:id/ppe/gateway/keys",
-  USER,
   async (req, reply) => {
     const page = Math.max(1, readInt(req.query.page, 1) ?? 1);
     const limit = Math.min(50, Math.max(1, readInt(req.query.limit, 20) ?? 20));
@@ -1716,7 +1823,6 @@ app.get<{ Params: { id: string }; Querystring: { page?: string; limit?: string }
 
 app.post<{ Params: { id: string }; Body: { label?: string; isUnlimit?: boolean; limitTime?: string } }>(
   "/api/accounts/:id/ppe/gateway/keys",
-  USER,
   async (req, reply) => {
     const label = (req.body?.label ?? "").trim();
     if (!label || label.length > 80) {
@@ -1739,7 +1845,6 @@ app.post<{ Params: { id: string }; Body: { label?: string; isUnlimit?: boolean; 
 
 app.delete<{ Params: { id: string; keyId: string } }>(
   "/api/accounts/:id/ppe/gateway/keys/:keyId",
-  USER,
   async (req, reply) => {
     if (!SAFE_PPE_ID.test(req.params.keyId)) {
       reply.code(400);
@@ -1756,13 +1861,12 @@ app.delete<{ Params: { id: string; keyId: string } }>(
   },
 );
 
-app.get<{ Params: { id: string } }>("/api/accounts/:id/ppe/gateway/summary", USER, async (req, reply) => {
+app.get<{ Params: { id: string } }>("/api/accounts/:id/ppe/gateway/summary", async (req, reply) => {
   return callPpeTool(req, reply, req.params.id, "ppe-gateway-summary");
 });
 
 app.get<{ Params: { id: string }; Querystring: { page?: string; limit?: string } }>(
   "/api/accounts/:id/ppe/gateway/logs",
-  USER,
   async (req, reply) => {
     const page = Math.max(1, readInt(req.query.page, 1) ?? 1);
     const limit = Math.min(50, Math.max(1, readInt(req.query.limit, 20) ?? 20));
@@ -1931,36 +2035,19 @@ app.get<{ Params: { id: string; conversationId: string } }>(
 
 app.post<{
   Params: { id: string; conversationId: string };
-  Body: { content?: string; model?: string; webSearch?: boolean; deepResearch?: boolean; thinking?: boolean };
+  Body: {
+    content?: string;
+    model?: string;
+    webSearch?: boolean;
+    deepResearch?: boolean;
+    thinking?: boolean;
+    files?: { name?: string; mimeType?: string; base64?: string }[];
+  };
 }>(
   "/api/accounts/:id/ppe/chat/conversations/:conversationId/messages",
-  USER,
-  async (req, reply) => {
-    if (!SAFE_PPE_ID.test(req.params.conversationId)) {
-      reply.code(400);
-      return { error: "Invalid conversation id" };
-    }
-    const content = (req.body?.content ?? "").trim();
-    if (!content || content.length > 30_000) {
-      reply.code(400);
-      return { error: "Message content is required." };
-    }
-    return callPpeTool(
-      req,
-      reply,
-      req.params.id,
-      "ppe-chat-send",
-      {
-        conversationId: req.params.conversationId,
-        content,
-        model: (req.body?.model ?? "auto").trim() || "auto",
-        webSearch: Boolean(req.body?.webSearch),
-        deepResearch: Boolean(req.body?.deepResearch),
-        thinking: Boolean(req.body?.thinking),
-      },
-      { logLabel: "AI Chat message", timeoutMs: 120_000 },
-    );
-  },
+  // Batas global 16 KB cuma untuk JSON kecil; lampiran base64 butuh ruang sendiri.
+  { ...USER, bodyLimit: Math.ceil(CHAT_ATTACH_MAX_BYTES / 3) * 4 + 64 * 1024 },
+  async (req, reply) => sendAgentMessage(req, reply, "chat"),
 );
 
 app.delete<{ Params: { id: string; conversationId: string } }>(
@@ -2013,7 +2100,21 @@ app.get<{ Params: { id: string; conversationId: string } }>(
     return callPpeTool(req, reply, req.params.id, "ppe-citation-messages", { conversationId: req.params.conversationId });
   },
 );
-
+app.post<{
+  Params: { id: string; conversationId: string };
+  Body: {
+    content?: string;
+    model?: string;
+    webSearch?: boolean;
+    deepResearch?: boolean;
+    thinking?: boolean;
+    files?: { name?: string; mimeType?: string; base64?: string }[];
+  };
+}>(
+  "/api/accounts/:id/ppe/citation/conversations/:conversationId/messages",
+  { ...USER, bodyLimit: Math.ceil(CHAT_ATTACH_MAX_BYTES / 3) * 4 + 64 * 1024 },
+  async (req, reply) => sendAgentMessage(req, reply, "research"),
+);
 app.delete<{ Params: { id: string; conversationId: string } }>(
   "/api/accounts/:id/ppe/citation/conversations/:conversationId",
   USER,

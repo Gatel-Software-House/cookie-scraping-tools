@@ -96,41 +96,51 @@ describe("PPE Tools Workspace (User & Admin access)", () => {
     assert.equal(res.status, 401);
   });
 
-  it("allows both user and admin to reach PPE tool endpoints and validates inputs", async () => {
+  it("allows both user and admin to reach non-gateway PPE tools and validates inputs", async () => {
     for (const cookie of [userCookie, adminCookie]) {
-      const badKeyLabel = await fetch(`${baseUrl}/api/accounts/${accountId}/ppe/gateway/keys`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Cookie: cookie },
-        body: JSON.stringify({ label: "   " }),
-      });
-      assert.equal(badKeyLabel.status, 400);
-
       const badTranslate = await fetch(`${baseUrl}/api/accounts/${accountId}/ppe/translate/text`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: cookie },
         body: JSON.stringify({ text: "" }),
       });
       assert.equal(badTranslate.status, 400);
-
       const badGrammar = await fetch(`${baseUrl}/api/accounts/${accountId}/ppe/grammar/check`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: cookie },
         body: JSON.stringify({ text: "" }),
       });
       assert.equal(badGrammar.status, 400);
-
       const badParaphrase = await fetch(`${baseUrl}/api/accounts/${accountId}/ppe/paraphrase`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: cookie },
         body: JSON.stringify({ text: "" }),
       });
       assert.equal(badParaphrase.status, 400);
-
-      const badId = await fetch(`${baseUrl}/api/accounts/${accountId}/ppe/gateway/keys/bad$id`, {
-        method: "DELETE",
-        headers: { Cookie: cookie },
+    }
+  });
+  it("keeps every Coding Portal (AI Gateway) route admin-only", async () => {
+    const routes: [string, string][] = [
+      ["GET", "/api/accounts/${id}/ppe/gateway/keys"],
+      ["POST", "/api/accounts/${id}/ppe/gateway/keys"],
+      ["DELETE", "/api/accounts/${id}/ppe/gateway/keys/keyid"],
+      ["GET", "/api/accounts/${id}/ppe/gateway/summary"],
+      ["GET", "/api/accounts/${id}/ppe/gateway/logs"],
+    ];
+    for (const [method, route] of routes) {
+      const path = route.replace("${id}", accountId);
+      const asUser = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: { "Content-Type": "application/json", Cookie: userCookie },
+        body: method === "GET" || method === "DELETE" ? undefined : JSON.stringify({ label: "x" }),
       });
-      assert.equal(badId.status, 400);
+      assert.equal(asUser.status, 403, `${method} ${path} must reject role user`);
+      const asAdmin = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: { "Content-Type": "application/json", Cookie: adminCookie },
+        body: method === "GET" || method === "DELETE" ? undefined : JSON.stringify({ label: "   " }),
+      });
+      // Admin lolos gerbang akses (400/409 dari handler), bukan 401/403.
+      assert.ok(asAdmin.status !== 401 && asAdmin.status !== 403, `${method} ${path} must reach the handler for admin (got ${asAdmin.status})`);
     }
   });
 
@@ -139,6 +149,43 @@ describe("PPE Tools Workspace (User & Admin access)", () => {
       headers: { Cookie: userCookie },
     });
     assert.equal(res.status, 404);
+  });
+  it("validates Research Assistant messages and attachments before calling the portal", async () => {
+    const url = `${baseUrl}/api/accounts/${accountId}/ppe/citation/conversations/conv-1/messages`;
+    const empty = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: userCookie },
+      body: JSON.stringify({ content: "  " }),
+    });
+    assert.equal(empty.status, 400, "empty message must be rejected");
+
+    // Lampiran besar ditolak sebelum Python dipanggil (batas 6 MB per pesan).
+    const tooBig = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: userCookie },
+      body: JSON.stringify({
+        content: "x",
+        files: [{ name: "big.png", mimeType: "image/png", base64: Buffer.alloc(6 * 1024 * 1024 + 1).toString("base64") }],
+      }),
+    });
+    assert.equal(tooBig.status, 400, "oversized attachments must be rejected");
+
+    const badConv = await fetch(`${baseUrl}/api/accounts/${accountId}/ppe/citation/conversations/bad$id/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: userCookie },
+      body: JSON.stringify({ content: "hi" }),
+    });
+    assert.equal(badConv.status, 400, "unsafe conversation id must be rejected");
+  });
+  it("proxies only PPE CDN attachments", async () => {
+    const foreign = await fetch(`${baseUrl}/api/accounts/${accountId}/ppe/attachment?url=${encodeURIComponent("https://evil.example.com/a.png")}`, {
+      headers: { Cookie: userCookie },
+    });
+    assert.equal(foreign.status, 400);
+    const unsafe = await fetch(`${baseUrl}/api/accounts/${accountId}/ppe/attachment?url=${encodeURIComponent("https://cdn-ppe.premiumportal.id.evil.com/a.png")}`, {
+      headers: { Cookie: userCookie },
+    });
+    assert.equal(unsafe.status, 400, "host must match exactly, not by prefix");
   });
 
   it("verifies Python PPE tool dispatch table and SSE parser", () => {
@@ -162,6 +209,10 @@ for m in [
 
 sse = 'data: {"content": "Hello "}\\n\\ndata: {"content": "world"}\\n\\ndata: [DONE]\\n'
 assert pc._parse_chat_sse(sse) == "Hello world"
+# Research Assistant membalas lewat Next.js flight stream: baris 0:"chunk".
+flight = '0:"Hello "\\n\\n2:{"tool":"x"}\\n\\n0:"world"\\n'
+assert pc._parse_agent_stream(flight)[0] == "Hello world", pc._parse_agent_stream(flight)
+assert pc._parse_agent_stream(sse)[0] == "Hello world"
 print("OK")
         `.trim(),
       ],

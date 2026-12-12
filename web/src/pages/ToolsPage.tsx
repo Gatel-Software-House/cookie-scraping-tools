@@ -7,9 +7,14 @@ import {
   Check,
   Code2,
   Copy,
+  Download,
+  Eye,
+  EyeOff,
   ExternalLink,
   FileSearch,
+  FileText,
   Globe,
+  ImagePlus,
   KeyRound,
   Languages,
   Lightbulb,
@@ -18,9 +23,11 @@ import {
   Plus,
   Presentation,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   SpellCheck,
   Trash2,
+  X,
 } from "lucide-react";
 import { PageHeader } from "@/components/PageHeader";
 import { AccountPicker, EmptyState, SearchField } from "@/components/filters";
@@ -29,14 +36,16 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Progress } from "@/components/ui/progress";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsCount, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
   api,
   type AccountDto,
   type PpeApiKeyDto,
+  type PpeChatFileDto,
   type PpeChatHistoryItemDto,
   type PpeChatMessageDto,
   type PpeGrammarResultDto,
@@ -45,6 +54,7 @@ import {
   type PpePresentationLimitsDto,
   type PpePresentationProjectDto,
 } from "@/lib/api";
+import { useIsAdmin } from "@/lib/me";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
@@ -64,12 +74,14 @@ interface ToolDef {
   description: string;
   icon: typeof Sparkles;
   isNew?: boolean;
+  /** Tidak dirender untuk role "user"; API-nya juga ditolak server. */
+  adminOnly?: boolean;
   ppeUrl: string;
 }
 
 const TOOLS: ToolDef[] = [
   { id: "chat", name: "AI Chat Assistant", description: "Asisten AI serbaguna", icon: MessageSquareText, ppeUrl: "https://ppe.premiumportal.id/dashboard/chat" },
-  { id: "coding", name: "Coding Portal", description: "Multi-model, Satu API Key", icon: Code2, isNew: true, ppeUrl: "https://ppe.premiumportal.id/dashboard/ai-gateway" },
+  { id: "coding", name: "Coding Portal", description: "Multi-model, Satu API Key (admin)", icon: Code2, isNew: true, adminOnly: true, ppeUrl: "https://ppe.premiumportal.id/dashboard/ai-gateway" },
   { id: "grammar", name: "Grammar Checker", description: "Koreksi tata bahasa", icon: SpellCheck, ppeUrl: "https://ppe.premiumportal.id/dashboard/grammar-checker" },
   { id: "paraphrase", name: "Paraphraser", description: "Tulis ulang teks dengan AI", icon: PenLine, ppeUrl: "https://ppe.premiumportal.id/dashboard/paraphrase" },
   { id: "presentation", name: "Presentation Maker", description: "Buat presentasi dengan AI", icon: Presentation, ppeUrl: "https://ppe.premiumportal.id/dashboard/presentation" },
@@ -88,22 +100,72 @@ async function copyText(text: string, label: string) {
 }
 
 // ---------- Coding Portal (AI Gateway) ----------
+const EXPIRY_OPTIONS = ["1 day", "1 week", "1 month", "1 year"] as const;
+const fmtDate = (v: unknown) => {
+  if (!v) return null;
+  const d = new Date(String(v));
+  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleDateString(undefined, { dateStyle: "medium" });
+};
+const fmtDateTime = (v: unknown) => {
+  const d = new Date(String(v));
+  return Number.isNaN(d.getTime()) ? "–" : d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+};
+/** 10_637_888 -> "10.6M" supaya kuota token terbaca dalam satu kartu. */
+const fmtTokens = (n: number) => {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+  return String(n);
+};
+/** API keys stay readable only after an explicit reveal. */
+const maskKey = (key: string) => (key.length <= 8 ? "•".repeat(key.length) : `${key.slice(0, 4)}••••••••${key.slice(-4)}`);
+/** Ringkas satu baris request-log gateway: model, token, durasi, status. */
+function logRow(row: Record<string, unknown>) {
+  const pick = (names: string[]) => names.map((n) => row[n]).find((v) => v != null);
+  const key = row.apiKey as { label?: string } | undefined;
+  const input = Number(pick(["inputTokens"]));
+  const output = Number(pick(["outputTokens"]));
+  const duration = Number(pick(["durationMs"]));
+  return {
+    title: String(pick(["model", "modelName", "engine"]) ?? "Request"),
+    status: pick(["status", "statusCode"]) == null ? null : String(pick(["status", "statusCode"])),
+    meta: [
+      key?.label ? `key: ${key.label}` : null,
+      Number.isFinite(input) && Number.isFinite(output) ? `${input} in / ${output} out` : null,
+      Number.isFinite(duration) ? `${(duration / 1000).toFixed(1)}s` : null,
+      pick(["endpoint"]) ? String(pick(["endpoint"])) : null,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+    time: fmtDateTime(pick(["createdAt", "created_at"])),
+  };
+}
 function CodingPortalPanel({ accountId }: { accountId: string }) {
   const [keys, setKeys] = useState<PpeApiKeyDto[] | null>(null);
   const [summary, setSummary] = useState<Record<string, unknown> | null>(null);
+  const [logs, setLogs] = useState<Record<string, unknown>[] | null>(null);
+  const [tab, setTab] = useState("keys");
   const [loading, setLoading] = useState(false);
   const [label, setLabel] = useState("");
-  const [limitTime, setLimitTime] = useState("1 month");
+  const [limitTime, setLimitTime] = useState<string>("1 month");
+  const [revealed, setRevealed] = useState<Set<string>>(new Set());
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [kRes, sRes] = await Promise.allSettled([api.ppeGatewayKeys(accountId), api.ppeGatewaySummary(accountId)]);
+      const [kRes, sRes, lRes] = await Promise.allSettled([
+        api.ppeGatewayKeys(accountId),
+        api.ppeGatewaySummary(accountId),
+        api.ppeGatewayLogs(accountId),
+      ]);
       if (kRes.status === "fulfilled") setKeys(kRes.value.items);
       else toast.error("Failed to load API keys", kRes.reason instanceof Error ? kRes.reason.message : "Unknown error");
       if (sRes.status === "fulfilled") setSummary(sRes.value.summary);
+      if (lRes.status === "fulfilled") setLogs(lRes.value.items);
     } finally {
       setLoading(false);
     }
@@ -121,7 +183,8 @@ function CodingPortalPanel({ accountId }: { accountId: string }) {
       const isUnlimit = limitTime === "unlimited";
       await api.ppeGatewayCreateKey(accountId, { label: label.trim(), isUnlimit, limitTime: isUnlimit ? undefined : limitTime });
       setLabel("");
-      toast.success("API Key created");
+      setTab("keys");
+      toast.success("API key created", "Copy it now — store it in your editor's settings.");
       await load();
     } catch (err) {
       toast.error("Create failed", err instanceof Error ? err.message : "Unknown error");
@@ -135,7 +198,8 @@ function CodingPortalPanel({ accountId }: { accountId: string }) {
     try {
       await api.ppeGatewayDeleteKey(accountId, publicId);
       setKeys((prev) => prev?.filter((k) => k.publicId !== publicId) ?? null);
-      toast.success("API Key deleted");
+      setConfirmId(null);
+      toast.success("API key revoked");
     } catch (err) {
       toast.error("Delete failed", err instanceof Error ? err.message : "Unknown error");
     } finally {
@@ -143,61 +207,119 @@ function CodingPortalPanel({ accountId }: { accountId: string }) {
     }
   }
 
+  async function copyKey(k: PpeApiKeyDto) {
+    try {
+      await navigator.clipboard.writeText(k.key);
+      setCopiedId(k.publicId);
+      window.setTimeout(() => setCopiedId((id) => (id === k.publicId ? null : id)), 1600);
+      toast.success("Copied", k.label);
+    } catch {
+      toast.error("Could not copy", "Clipboard access was blocked.");
+    }
+  }
+
+  function toggleReveal(id: string) {
+    setRevealed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  const unlimitedCount = keys?.filter((k) => k.rules?.isUnlimit).length ?? 0;
+  /**
+   * Ringkasan kuota gateway: bentuknya `{totalUsed,totalLimit,resetAt,models[]}`.
+   * Tampilkan pemakaian jendela pendek + reset berikutnya, bukan angka mentah.
+   */
+  const quota = (() => {
+    const used = Number(summary?.totalUsed);
+    const limit = Number(summary?.totalLimit);
+    if (!Number.isFinite(used) || !Number.isFinite(limit) || limit <= 0) return null;
+    return { pct: Math.min(100, Math.round((used / limit) * 100)), used, limit, resetAt: summary?.resetAt ?? null };
+  })();
+
   return (
     <div className="flex flex-col gap-4">
-      {summary && (
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">Usage Summary</CardTitle>
-          </CardHeader>
-          <CardContent className="grid gap-3 sm:grid-cols-3 text-sm">
-            {Object.entries(summary).slice(0, 6).map(([k, v]) => (
-              <div key={k} className="rounded-lg border p-3">
-                <div className="text-xs text-muted-foreground">{k}</div>
-                <div className="mt-1 font-semibold tabular-nums">{typeof v === "object" ? JSON.stringify(v) : String(v ?? "–")}</div>
-              </div>
-            ))}
-          </CardContent>
+      <div className="flex items-start gap-3 rounded-2xl border border-border/70 bg-soft/50 px-4 py-3 text-sm text-soft-foreground">
+        <ShieldCheck className="mt-0.5 size-4 shrink-0" />
+        <p>
+          <span className="font-semibold">Admin only.</span> This panel issues Coding Portal API keys for the account's
+          subscription. User accounts can't see or call it.
+        </p>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Card variant="inset" className="gap-1 px-4 py-3.5">
+          <div className="text-xs font-medium text-muted-foreground">Active keys</div>
+          <div className="text-2xl font-semibold tabular-nums">{keys === null ? "–" : keys.length}</div>
         </Card>
-      )}
+        <Card variant="inset" className="gap-1 px-4 py-3.5">
+          <div className="text-xs font-medium text-muted-foreground">Unlimited</div>
+          <div className="text-2xl font-semibold tabular-nums">{keys === null ? "–" : unlimitedCount}</div>
+        </Card>
+        <Card variant="inset" className="gap-1.5 px-4 py-3.5">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-xs font-medium text-muted-foreground">Token quota</span>
+            <span className="text-xs tabular-nums text-muted-foreground">{quota ? `${quota.pct}%` : "–"}</span>
+          </div>
+          <div className="text-lg font-semibold tabular-nums">
+            {quota ? `${fmtTokens(quota.used)} / ${fmtTokens(quota.limit)}` : summary === null ? "Not available" : "–"}
+          </div>
+          {quota && <Progress value={quota.pct} className="h-1.5" />}
+        </Card>
+        <Card variant="inset" className="gap-1 px-4 py-3.5">
+          <div className="text-xs font-medium text-muted-foreground">Quota resets</div>
+          <div className="text-lg font-semibold tabular-nums">{quota?.resetAt ? fmtDateTime(quota.resetAt) : "–"}</div>
+        </Card>
+      </div>
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Create API Key</CardTitle>
-          <CardDescription>Generate a multi-model Coding Portal key for this account.</CardDescription>
+          <CardTitle className="text-base">Create API key</CardTitle>
+          <CardDescription>One key works with every model behind the Coding Portal gateway.</CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleCreate} className="flex flex-col gap-3 sm:flex-row sm:items-end">
-            <div className="flex-1 space-y-1.5">
+            <div className="min-w-0 flex-1 space-y-1.5">
               <Label htmlFor="gw-label">Label</Label>
-              <Input id="gw-label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. VS Code / Cursor" />
+              <Input
+                id="gw-label"
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                maxLength={80}
+                placeholder="e.g. VS Code, Cursor, CI pipeline"
+              />
             </div>
-            <div className="w-full sm:w-44 space-y-1.5">
+            <div className="w-full space-y-1.5 sm:w-44">
               <Label>Expiry</Label>
               <Select value={limitTime} onValueChange={setLimitTime}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger aria-label="Key expiry">
+                  <SelectValue />
+                </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="1 day">1 day</SelectItem>
-                  <SelectItem value="1 week">1 week</SelectItem>
-                  <SelectItem value="1 month">1 month</SelectItem>
-                  <SelectItem value="1 year">1 year</SelectItem>
+                  {EXPIRY_OPTIONS.map((o) => (
+                    <SelectItem key={o} value={o}>
+                      {o}
+                    </SelectItem>
+                  ))}
                   <SelectItem value="unlimited">Unlimited</SelectItem>
                 </SelectContent>
               </Select>
             </div>
             <Button type="submit" disabled={creating || !label.trim()}>
               <Plus className="size-4" />
-              {creating ? "Creating…" : "Create Key"}
+              {creating ? "Creating…" : "Create key"}
             </Button>
           </form>
         </CardContent>
       </Card>
 
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
-          <div>
-            <CardTitle className="text-base">API Keys</CardTitle>
-            <CardDescription>Active keys on PPE Coding Portal.</CardDescription>
+        <CardHeader className="flex flex-row items-start justify-between gap-3">
+          <div className="min-w-0">
+            <CardTitle className="text-base">Keys &amp; activity</CardTitle>
+            <CardDescription>Keys stay hidden until you reveal them. Revoking is immediate.</CardDescription>
           </div>
           <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
             <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
@@ -205,47 +327,118 @@ function CodingPortalPanel({ accountId }: { accountId: string }) {
           </Button>
         </CardHeader>
         <CardContent>
-          {!keys ? (
-            <Skeleton className="h-24 w-full" />
-          ) : keys.length === 0 ? (
-            <EmptyState title="No API keys yet" hint="Create an API key above to start using Coding Portal." />
-          ) : (
-            <ul className="divide-y">
-              {keys.map((k) => (
-                <li key={k.publicId} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <KeyRound className="size-4 text-brand shrink-0" />
-                      <span className="font-medium truncate">{k.label}</span>
-                      <Badge variant="outline">{k.rules?.isUnlimit ? "Unlimited" : k.rules?.limitTime ?? "Limited"}</Badge>
-                    </div>
-                    <div className="mt-1 font-mono text-xs text-muted-foreground truncate">{k.key}</div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <Button variant="outline" size="sm" onClick={() => void copyText(k.key, k.label)}>
-                      <Copy className="size-3.5" />
-                      Copy
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={deletingId === k.publicId}
-                      onClick={() => void handleDelete(k.publicId)}
-                      aria-label={`Delete ${k.label}`}
-                    >
-                      <Trash2 className="size-4 text-destructive" />
-                    </Button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
+          <Tabs value={tab} onValueChange={setTab}>
+            <TabsList className="max-w-full overflow-x-auto">
+              <TabsTrigger value="keys">
+                API keys {keys !== null && <TabsCount>{keys.length}</TabsCount>}
+              </TabsTrigger>
+              <TabsTrigger value="logs">
+                Request logs {logs !== null && <TabsCount>{logs.length}</TabsCount>}
+              </TabsTrigger>
+            </TabsList>
+            <TabsContent value="keys">
+              {!keys ? (
+                <Skeleton className="h-24 w-full" />
+              ) : keys.length === 0 ? (
+                <EmptyState
+                  title="No API keys yet"
+                  hint="Create one above. Every key can call all gateway models, so name it after the tool that will use it."
+                />
+              ) : (
+                <ul className="flex flex-col divide-y divide-border/60">
+                  {keys.map((k) => {
+                    const shown = revealed.has(k.publicId);
+                    const confirming = confirmId === k.publicId;
+                    return (
+                      <li key={k.publicId} className="flex flex-col gap-3 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="flex min-w-0 flex-1 flex-col gap-1">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <KeyRound className="size-4 shrink-0 text-brand" />
+                            <span className="truncate font-medium">{k.label}</span>
+                            <Badge variant={k.rules?.isUnlimit ? "soft" : "outline"}>
+                              {k.rules?.isUnlimit ? "Unlimited" : k.rules?.limitTime ?? "Limited"}
+                            </Badge>
+                          </div>
+                          <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+                            <code className="truncate font-mono">{shown ? k.key : maskKey(k.key)}</code>
+                            {k.createdAt && <span className="shrink-0">· created {fmtDate(k.createdAt)}</span>}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {confirming ? (
+                            <>
+                              <span className="text-xs text-destructive">Revoke this key?</span>
+                              <Button
+                                size="sm"
+                                variant="destructive"
+                                disabled={deletingId === k.publicId}
+                                onClick={() => void handleDelete(k.publicId)}
+                              >
+                                {deletingId === k.publicId ? "Revoking…" : "Revoke"}
+                              </Button>
+                              <Button size="sm" variant="ghost" onClick={() => setConfirmId(null)}>
+                                Cancel
+                              </Button>
+                            </>
+                          ) : (
+                            <>
+                              <Button size="icon-sm" variant="ghost" aria-label={shown ? "Hide key" : "Reveal key"} onClick={() => toggleReveal(k.publicId)}>
+                                {shown ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                              </Button>
+                              <Button size="sm" variant="outline" onClick={() => void copyKey(k)} aria-label={`Copy ${k.label}`}>
+                                {copiedId === k.publicId ? <Check className="size-3.5 text-success-foreground" /> : <Copy className="size-3.5" />}
+                                {copiedId === k.publicId ? "Copied" : "Copy"}
+                              </Button>
+                              <Button
+                                size="icon-sm"
+                                variant="ghost"
+                                aria-label={`Revoke ${k.label}`}
+                                onClick={() => setConfirmId(k.publicId)}
+                              >
+                                <Trash2 className="size-4 text-destructive" />
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </TabsContent>
+            <TabsContent value="logs">
+              {!logs ? (
+                <Skeleton className="h-24 w-full" />
+              ) : logs.length === 0 ? (
+                <EmptyState title="No requests yet" hint="Gateway calls from your editor appear here once you use a key." />
+              ) : (
+                <ul className="flex flex-col divide-y divide-border/60">
+                  {logs.map((row, i) => {
+                    const line = logRow(row);
+                    return (
+                      <li key={String(row.id ?? i)} className="flex items-center gap-3 py-2.5 text-sm">
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium">{line.title}</div>
+                          {line.meta && <div className="truncate text-xs text-muted-foreground">{line.meta}</div>}
+                        </div>
+                        {line.status && (
+                          <Badge variant={/^(2\d\d|ok|success|succeeded)$/i.test(line.status) ? "soft" : "destructive"}>
+                            {line.status}
+                          </Badge>
+                        )}
+                        {line.time && <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{line.time}</span>}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </TabsContent>
+          </Tabs>
         </CardContent>
       </Card>
     </div>
   );
 }
-
 // ---------- Translation Workspace ----------
 function TranslationPanel({ accountId }: { accountId: string }) {
   const [languages, setLanguages] = useState<PpeLanguageDto[]>([]);
@@ -377,7 +570,7 @@ function GrammarPanel({ accountId }: { accountId: string }) {
             setResult(st.result);
             setChecking(false);
             toast.success("Grammar check finished");
-          } else if (attempts >= 25) {
+          } else if (attempts >= 40) {
             if (timerRef.current) window.clearInterval(timerRef.current);
             setChecking(false);
             toast.error("Timed out waiting for grammar result");
@@ -412,6 +605,12 @@ function GrammarPanel({ accountId }: { accountId: string }) {
 
         {result && (
           <div className="flex flex-col gap-3 rounded-lg border p-4">
+            {(result.correctedText ?? result.corrected_text) && (
+              <div className="rounded-lg bg-success/40 p-3 text-sm text-success-foreground">
+                <div className="mb-1 text-xs font-medium opacity-80">Corrected text</div>
+                <p className="whitespace-pre-wrap">{result.correctedText ?? result.corrected_text}</p>
+              </div>
+            )}
             {result.scores && (
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {Object.entries(result.scores).map(([k, v]) => (
@@ -479,7 +678,7 @@ function ParaphrasePanel({ accountId }: { accountId: string }) {
         try {
           const st = await api.ppeParaphraseStatus(accountId, res.jobId!);
           const r: PpeParaphraseResultDto | null = st.result;
-          const match = r?.results?.find((x) => x.mode === mode) ?? r?.results?.[0];
+          const match = r?.results?.find((x) => x.mode === mode) ?? r?.results?.[0] ?? r?.result;
           if (match?.text) {
             if (timerRef.current) window.clearInterval(timerRef.current);
             setOutput(match.text);
@@ -586,6 +785,83 @@ function TypingDots() {
   );
 }
 
+const ATTACH_MAX_BYTES = 6 * 1024 * 1024;
+const ATTACH_MAX_FILES = 4;
+const ATTACH_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,application/pdf";
+/** Research Assistant di portal hanya menerima PDF sebagai lampiran dokumen. */
+const RESEARCH_ACCEPT = "application/pdf";
+/** File yang dipegang composer: base64 untuk kirim + preview gambar. */
+interface PendingFile {
+  key: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  base64: string;
+  preview: string | null;
+}
+const readAsBase64 = (file: File) => {
+  const { promise, resolve, reject } = Promise.withResolvers<string>();
+  const reader = new FileReader();
+  reader.onload = () => {
+    const result = String(reader.result ?? "");
+    resolve(result.slice(result.indexOf(",") + 1));
+  };
+  reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
+  reader.readAsDataURL(file);
+  return promise;
+};
+/** Kumpulkan lampiran satu pesan dari tiga bentuk payload portal. */
+function filesOf(m: PpeChatMessageDto) {
+  const named = [...(m.files ?? []), ...(m.generatedFiles ?? [])];
+  const urls = (m.fileUrls ?? []).map((f) => (typeof f === "string" ? { url: f } : f));
+  const seen = new Set<string>();
+  return [...named, ...urls].filter((f) => {
+    const key = f.url ?? f.downloadUrl ?? f.name ?? f.filename;
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+function ChatAttachment({ accountId, file }: { accountId: string; file: PpeChatFileDto }) {
+  const [broken, setBroken] = useState(false);
+  const rawUrl = file.url ?? file.downloadUrl;
+  const name = file.name ?? file.filename ?? (rawUrl ? decodeURIComponent(rawUrl.split("/").pop() ?? "attachment") : "attachment");
+  const mime = file.mimeType ?? file.type ?? "";
+  // Research Assistant hanya menyimpan nama file (tanpa URL), jadi tampilkan sebagai chip biasa.
+  if (!rawUrl?.startsWith("https://")) {
+    return (
+      <span className="inline-flex max-w-full items-center gap-2 rounded-xl border bg-background px-2.5 py-1.5 text-xs text-muted-foreground">
+        <FileText className="size-3.5 shrink-0" />
+        <span className="truncate">{name}</span>
+      </span>
+    );
+  }
+  // CDN PPE menolak browser tanpa sesi portal, jadi semua lampiran lewat backend.
+  const src = api.ppeAttachmentUrl(accountId, rawUrl, name);
+  const isImage = mime.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(name);
+  if (isImage && !broken) {
+    return (
+      <a href={src} download={name} className="group relative block w-fit max-w-full overflow-hidden rounded-xl border" title={`Download ${name}`}>
+        <img src={src} alt={name} onError={() => setBroken(true)} className="max-h-56 max-w-full object-contain" />
+        <span className="absolute inset-x-0 bottom-0 flex items-center gap-1 bg-black/55 px-2 py-1 text-[11px] text-white opacity-0 transition group-hover:opacity-100">
+          <Download className="size-3" />
+          Download
+        </span>
+      </a>
+    );
+  }
+  return (
+    <a
+      href={src}
+      download={name}
+      className="inline-flex max-w-full items-center gap-2 rounded-xl border bg-background px-2.5 py-1.5 text-xs text-muted-foreground transition hover:border-amber-500/50 hover:text-foreground"
+    >
+      <FileText className="size-3.5 shrink-0" />
+      <span className="truncate">{name}</span>
+      <Download className="size-3 shrink-0" />
+    </a>
+  );
+}
 function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "chat" | "research" }) {
   const [items, setItems] = useState<PpeChatHistoryItemDto[] | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -594,6 +870,9 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
   const [sending, setSending] = useState(false);
   const [webSearch, setWebSearch] = useState(kind === "research");
   const [thinking, setThinking] = useState(false);
+  const [pending, setPending] = useState<PendingFile[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   const loadList = useCallback(async () => {
@@ -656,30 +935,97 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
     }
   }
 
+  async function addFiles(list: FileList | File[]) {
+    const incoming = Array.from(list);
+    const room = ATTACH_MAX_FILES - pending.length;
+    if (room <= 0) {
+      toast.error("Too many attachments", `At most ${ATTACH_MAX_FILES} files per message.`);
+      return;
+    }
+    const accept = kind === "research" ? RESEARCH_ACCEPT : ATTACH_ACCEPT;
+    const accepted: PendingFile[] = [];
+    for (const f of incoming.slice(0, room)) {
+      if (!accept.split(",").includes(f.type)) {
+        toast.error(
+          "Unsupported file",
+          kind === "research" ? `${f.name}: Research Assistant accepts PDF documents only.` : `${f.name}: attach a PNG/JPEG/WebP/GIF image or a PDF.`,
+        );
+        continue;
+      }
+      if (f.size > ATTACH_MAX_BYTES) {
+        toast.error("File too large", `${f.name} is over ${ATTACH_MAX_BYTES / (1024 * 1024)} MB.`);
+        continue;
+      }
+      try {
+        const base64 = await readAsBase64(f);
+        accepted.push({
+          key: `${f.name}-${f.size}-${f.lastModified}-${Math.random().toString(36).slice(2, 7)}`,
+          name: f.name,
+          mimeType: f.type,
+          size: f.size,
+          base64,
+          preview: f.type.startsWith("image/") ? URL.createObjectURL(f) : null,
+        });
+      } catch (err) {
+        toast.error("Could not read file", err instanceof Error ? err.message : f.name);
+      }
+    }
+    if (incoming.length > room) toast.error("Attachment limit", `Only ${ATTACH_MAX_FILES} files can be attached.`);
+    setPending((prev) => [...prev, ...accepted]);
+  }
+  function removeFile(key: string) {
+    setPending((prev) => {
+      const gone = prev.find((f) => f.key === key);
+      if (gone?.preview) URL.revokeObjectURL(gone.preview);
+      return prev.filter((f) => f.key !== key);
+    });
+  }
   async function sendMessage(rawText?: string) {
     const content = (rawText ?? prompt).trim();
-    if (!content || sending) return;
+    if ((!content && pending.length === 0) || sending) return;
+    const attachments = pending;
     setSending(true);
+    setPending([]);
     try {
       let convId = activeId;
       if (!convId) {
         const res = kind === "chat"
-          ? await api.ppeChatCreate(accountId, content.slice(0, 40))
-          : await api.ppeCitationCreate(accountId, content.slice(0, 40));
+          ? await api.ppeChatCreate(accountId, (content || attachments[0]?.name || "New Chat").slice(0, 40))
+          : await api.ppeCitationCreate(accountId, (content || attachments[0]?.name || "Research Session").slice(0, 40));
         convId = res.conversation?.id ?? res.conversation?.conversationId ?? res.conversation?.resultId ?? null;
         if (!convId) throw new Error("Could not create conversation");
         setActiveId(convId);
         void loadList();
       }
-      setMessages((prev) => [...prev, { role: "user", content }]);
+      const files = attachments.map((f) => ({ name: f.name, mimeType: f.mimeType, base64: f.base64 }));
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: "user",
+          content,
+          files: attachments.map((f) => ({ name: f.name, type: f.mimeType, size: f.size, url: f.preview ?? undefined })),
+        },
+      ]);
       if (!rawText) setPrompt("");
-      const replyRes = await api.ppeChatSend(accountId, convId, { content, webSearch, thinking });
-      setMessages((prev) => [...prev, { role: "assistant", content: replyRes.reply || "(empty response)" }]);
+      // Research memakai /v1/citation-chat, bukan /v1/chat (salah endpoint -> 502).
+      const replyRes = kind === "chat"
+        ? await api.ppeChatSend(accountId, convId, { content, webSearch, thinking, files })
+        : await api.ppeCitationSend(accountId, convId, { content, webSearch, thinking, files });
+      setMessages((prev) => [
+        ...prev,
+        { role: "assistant", content: replyRes.reply || "(empty response)", generatedFiles: replyRes.files ?? [] },
+      ]);
     } catch (err) {
+      setPending(attachments);
       toast.error("Send failed", err instanceof Error ? err.message : "Unknown error");
     } finally {
       setSending(false);
     }
+  }
+  function handleDrop(e: React.DragEvent) {
+    e.preventDefault();
+    setDragging(false);
+    if (e.dataTransfer.files.length) void addFiles(e.dataTransfer.files);
   }
 
   return (
@@ -765,11 +1111,23 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
               </div>
             ) : (
               <>
-                {messages.map((m, idx) =>
-                  m.role === "user" ? (
+                {messages.map((m, idx) => {
+                  const attachments = filesOf(m);
+                  return m.role === "user" ? (
                     <div key={m.id ?? idx} className="flex justify-end">
-                      <div className="max-w-[82%] rounded-2xl bg-muted/90 px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap text-foreground">
-                        {m.content}
+                      <div className="flex max-w-[82%] flex-col items-end gap-2">
+                        {attachments.length > 0 && (
+                          <div className="flex flex-wrap justify-end gap-2">
+                            {attachments.map((f, i) => (
+                              <ChatAttachment key={`${f.url ?? f.name}-${i}`} accountId={accountId} file={f} />
+                            ))}
+                          </div>
+                        )}
+                        {m.content && (
+                          <div className="rounded-2xl bg-muted/90 px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap text-foreground">
+                            {m.content}
+                          </div>
+                        )}
                       </div>
                     </div>
                   ) : (
@@ -781,18 +1139,27 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
                         <div className="text-sm leading-relaxed whitespace-pre-wrap text-foreground">
                           {m.content}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => void copyText(m.content, "Response")}
-                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground opacity-0 transition hover:bg-muted hover:text-foreground group-hover:opacity-100"
-                        >
-                          <Copy className="size-3" />
-                          Copy
-                        </button>
+                        {attachments.length > 0 && (
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            {attachments.map((f, i) => (
+                              <ChatAttachment key={`${f.url ?? f.name}-${i}`} accountId={accountId} file={f} />
+                            ))}
+                          </div>
+                        )}
+                        {m.content && (
+                          <button
+                            type="button"
+                            onClick={() => void copyText(m.content, "Response")}
+                            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground opacity-0 transition hover:bg-muted hover:text-foreground group-hover:opacity-100"
+                          >
+                            <Copy className="size-3" />
+                            Copy
+                          </button>
+                        )}
                       </div>
                     </div>
-                  ),
-                )}
+                  );
+                })}
                 {sending && <TypingDots />}
               </>
             )}
@@ -807,8 +1174,57 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
               e.preventDefault();
               void sendMessage();
             }}
-            className="mx-auto max-w-2xl rounded-2xl border bg-background p-3 shadow-xs transition focus-within:border-amber-500/50 focus-within:ring-2 focus-within:ring-amber-500/15"
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={handleDrop}
+            className={cn(
+              "mx-auto max-w-2xl rounded-2xl border bg-background p-3 shadow-xs transition focus-within:border-amber-500/50 focus-within:ring-2 focus-within:ring-amber-500/15",
+              dragging && "border-amber-500/60 ring-2 ring-amber-500/20",
+            )}
           >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={kind === "research" ? RESEARCH_ACCEPT : ATTACH_ACCEPT}
+              multiple
+              hidden
+              onChange={(e) => {
+                if (e.target.files?.length) void addFiles(e.target.files);
+                e.target.value = "";
+              }}
+            />
+            {pending.length > 0 && (
+              <div className="mb-2 flex flex-wrap gap-2">
+                {pending.map((f) => (
+                  <div key={f.key} className="relative flex items-center gap-2 rounded-xl border bg-muted/40 py-1 pl-1 pr-2">
+                    {f.preview ? (
+                      <img src={f.preview} alt="" className="size-9 rounded-lg object-cover" />
+                    ) : (
+                      <span className="grid size-9 place-content-center rounded-lg bg-background text-muted-foreground">
+                        <FileText className="size-4" />
+                      </span>
+                    )}
+                    <div className="min-w-0 max-w-36">
+                      <div className="truncate text-xs font-medium">{f.name}</div>
+                      <div className="text-[10px] tabular-nums text-muted-foreground">
+                        {(f.size / 1024).toFixed(0)} KB
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeFile(f.key)}
+                      aria-label={`Remove ${f.name}`}
+                      className="grid size-5 shrink-0 place-content-center rounded-full text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                    >
+                      <X className="size-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             <textarea
               rows={2}
               value={prompt}
@@ -825,6 +1241,16 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
             />
             <div className="mt-2 flex items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={sending}
+                  title={kind === "research" ? "Attach a PDF document" : "Attach an image or PDF"}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-transparent bg-muted/60 px-2.5 py-1 text-xs text-muted-foreground transition hover:text-foreground disabled:opacity-50"
+                >
+                  {kind === "research" ? <FileText className="size-3" /> : <ImagePlus className="size-3" />}
+                  Attach
+                </button>
                 <button
                   type="button"
                   onClick={() => setWebSearch((v) => !v)}
@@ -855,7 +1281,7 @@ function ChatWorkspacePanel({ accountId, kind }: { accountId: string; kind: "cha
               <Button
                 type="submit"
                 size="icon"
-                disabled={sending || !prompt.trim()}
+                disabled={sending || (!prompt.trim() && pending.length === 0)}
                 className="size-8 rounded-full bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-40"
                 aria-label="Send message"
               >
@@ -999,6 +1425,7 @@ export function ToolsPage({
   onSelectAccount: (id: string) => void;
   onNavigate: (to: string) => void;
 }) {
+  const isAdmin = useIsAdmin();
   const [accounts, setAccounts] = useState<AccountDto[] | null>(null);
   const [query, setQuery] = useState("");
   const [activeTool, setActiveTool] = useState<ToolId | null>(null);
@@ -1014,18 +1441,20 @@ export function ToolsPage({
   }, []);
 
   const filteredTools = useMemo(() => {
+    const visible = isAdmin ? TOOLS : TOOLS.filter((t) => !t.adminOnly);
     const q = query.trim().toLowerCase();
-    if (!q) return TOOLS;
-    return TOOLS.filter((t) => t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q));
-  }, [query]);
+    if (!q) return visible;
+    return visible.filter((t) => t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q));
+  }, [query, isAdmin]);
 
-  const currentTool = TOOLS.find((t) => t.id === activeTool) ?? null;
+  // Role "user" tidak merender tool admin, dan tidak boleh terjebak di panel yang sudah terbuka.
+  const currentTool = TOOLS.find((t) => t.id === activeTool && (isAdmin || !t.adminOnly)) ?? null;
 
   return (
     <div className="min-h-full">
       <PageHeader
         title="AI Tools"
-        subtitle="Mulai sesi baru — akses semua tools PPE langsung dari dashboard (User & Admin)."
+        subtitle={isAdmin ? "Semua tool PPE langsung dari dashboard, plus Coding Portal keys." : "Tool PPE yang tersedia untuk akun kamu."}
       />
 
       <main className="mx-auto flex max-w-5xl flex-col gap-5 px-4 py-6 sm:px-6 sm:py-8">
@@ -1047,7 +1476,7 @@ export function ToolsPage({
           </div>
         )}
 
-        {activeTool && currentTool && accountId ? (
+        {currentTool && accountId ? (
           <div className="flex flex-col gap-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">

@@ -459,4 +459,12 @@ export function runPpeToolLive<T extends Record<string, unknown>>(
   return runPython<{ ok: true } & T>("portal_client.py", { mode, accessToken, ...payload }, timeoutMs);
 }
 
+/** Lampiran chat/research yang tersimpan di CDN PPE; CDN menolak request tanpa sesi portal. */
+export function fetchAttachmentLive(accessToken: string, url: string, name?: string) {
+  return runPython<{ ok: true; fileName: string; contentType: string; data: string }>(
+    "portal_client.py",
+    { mode: "ppe-attachment", accessToken, url, name },
+    90_000,
+  );
+}
 export type { ListAppsResult, GetCookiesResult, GetCredsResult };

@@ -363,6 +363,7 @@ Sign in with a username and password.
 |---|---|---|
 | Dashboard, Apps, Tutorial | yes | yes |
 | Get, view, and download app cookies/credentials | yes | yes |
+| AI Tools: Coding Portal (AI Gateway) API keys | yes | no |
 | Refresh / Refresh All (sign in again to the source account) | yes | no |
 | Add/edit/enable/disable source accounts, Backup app cookies | yes | no |
 | Export the source account's session cookie | yes | no |

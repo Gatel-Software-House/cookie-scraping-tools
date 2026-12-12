@@ -86,6 +86,7 @@ ppe.premiumportal.id dengan cookie accessToken yang sama:
 import sys
 import json
 import re
+import base64
 import os
 import random
 import tempfile
@@ -254,26 +255,34 @@ def _call_named_action(session, base_url: str, path: str, action_name: str, args
         r = call_action_on(session, base_url, path, action_hash, args, timeout=timeout)
     return action_hash, page_res, r
 
+def _file_part(boundary: str, part_name: str, file_name: str, content_type: str, raw: bytes) -> bytes:
+    safe_name = file_name.replace('"', "").replace("\r", "").replace("\n", "") or "document"
+    return (
+        (
+            f'--{boundary}\r\n'
+            f'Content-Disposition: form-data; name="{part_name}"; filename="{safe_name}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n"
+        ).encode("utf-8")
+        + raw
+        + b"\r\n"
+    )
 def _build_multipart_action(fields: list[tuple[str, str]], file_field: tuple[str, str, str, bytes] | None = None) -> tuple[bytes, str]:
     """Bangun multipart/form-data ala Next.js encodeReply: field 1_* lebih dulu, "0" paling akhir."""
     boundary = f"----WebKitFormBoundary{uuid.uuid4().hex[:16]}"
     chunks: list[bytes] = []
     if file_field is not None:
-        part_name, file_name, content_type, raw = file_field
-        safe_name = file_name.replace('"', "").replace("\r", "").replace("\n", "") or "document"
-        chunks.append(
-            (
-                f'--{boundary}\r\n'
-                f'Content-Disposition: form-data; name="{part_name}"; filename="{safe_name}"\r\n'
-                f"Content-Type: {content_type}\r\n\r\n"
-            ).encode("utf-8")
-            + raw
-            + b"\r\n"
-        )
+        chunks.append(_file_part(boundary, *file_field))
     for k, v in fields:
         chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8"))
     # Next.js decodeReplyFromBusboy membaca root argumen "0" setelah part 1_* tersedia.
     chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="0"\r\n\r\n["$K1"]\r\n--{boundary}--\r\n'.encode("utf-8"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+def _build_multipart_rest(fields: list[tuple[str, str]], files: list[tuple[str, str, str, bytes]] | None = None) -> tuple[bytes, str]:
+    """multipart/form-data biasa untuk REST /v1/*: field dulu, lalu tiap file di part "files" (sama seperti browser)."""
+    boundary = f"----WebKitFormBoundary{uuid.uuid4().hex[:16]}"
+    chunks = [f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8") for k, v in fields]
+    chunks += [_file_part(boundary, "files", n, ct, raw) for n, ct, raw in (files or [])]
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
 
@@ -1599,6 +1608,107 @@ def _parse_chat_sse(raw_text: str) -> str:
     return raw_text.strip()
 
 
+def run_ppe_attachment(req: dict) -> None:
+    """Ambil 1 lampiran CDN PPE lewat sesi portal (CDN menolak curl tanpa cookie)."""
+    access_token = req.get("accessToken")
+    url = (req.get("url") or "").strip()
+    name = (req.get("name") or "").strip()
+    if not access_token or not url.startswith("https://cdn-ppe.premiumportal.id/"):
+        print(json.dumps({"ok": False, "error": "accessToken and a cdn-ppe URL are required"}))
+        return
+    try:
+        session = _ppe_session(access_token)
+        r = session.get(url, timeout=60)
+        if r.status_code in (401, 403):
+            print(json.dumps({"ok": False, "error": f"status {r.status_code}: session expired or unauthorized"}))
+            return
+        if r.status_code >= 400 or not r.content:
+            print(json.dumps({"ok": False, "error": f"HTTP {r.status_code}: attachment not available"}))
+            return
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "fileName": name or url.rsplit("/", 1)[-1].split("?")[0] or "attachment",
+                    "contentType": r.headers.get("content-type") or "application/octet-stream",
+                    "data": base64.b64encode(r.content).decode("ascii"),
+                }
+            )
+        )
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+def _collect_agent_files(evt, out: list[dict]) -> None:
+    """Ambil lampiran hasil AI dari event stream (ai-chat-file / type=file / generatedFiles)."""
+    if isinstance(evt, list):
+        for x in evt:
+            _collect_agent_files(x, out)
+        return
+    if not isinstance(evt, dict):
+        return
+    if evt.get("type") == "ai-chat-file" and isinstance(evt.get("file"), dict):
+        out.append(evt["file"])
+    elif evt.get("type") == "file" and isinstance(evt.get("file"), dict):
+        out.append(evt["file"])
+    for v in evt.values():
+        if isinstance(v, (dict, list)):
+            _collect_agent_files(v, out)
+def _parse_agent_stream(raw_text: str) -> tuple[str, list[dict]]:
+    """Parse balasan AI menjadi (teks, file).
+
+    Dua bentuk dipakai portal: SSE (`data: {...}` untuk AI Chat) dan RSC flight
+    (`0:"potongan teks"` untuk Research Assistant). Keduanya boleh membawa file.
+    """
+    text: list[str] = []
+    files: list[dict] = []
+    flight = re.compile(r"^([0-9a-f]{1,2}):(.*)$")
+    for line in raw_text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        payload = line[5:].strip() if line.startswith("data:") else None
+        if payload is None:
+            m = flight.match(line)
+            if not m:
+                continue
+            payload = m.group(2)
+            if m.group(1) == "0":
+                try:
+                    chunk = json.loads(payload)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(chunk, str):
+                    text.append(chunk)
+                continue
+        if payload == "[DONE]":
+            continue
+        try:
+            obj = json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        for key in ("content", "delta", "text"):
+            v = obj.get(key)
+            if isinstance(v, str):
+                text.append(v)
+                break
+        else:
+            choices = obj.get("choices")
+            if isinstance(choices, list) and choices:
+                delta = (choices[0] or {}).get("delta") or {}
+                if isinstance(delta.get("content"), str):
+                    text.append(delta["content"])
+        if obj.get("type") in ("ai-chat-file", "file"):
+            _collect_agent_files(obj, files)
+    if not text and not files:
+        try:
+            obj = json.loads(raw_text)
+            data = obj.get("data") if isinstance(obj, dict) else None
+            if isinstance(data, dict) and isinstance(data.get("content"), str):
+                text.append(data["content"])
+        except json.JSONDecodeError:
+            pass
+    return "".join(text), files
 def run_ppe_chat_send(req: dict):
     access_token = req.get("accessToken")
     conv_id = (req.get("conversationId") or "").strip()
@@ -1607,8 +1717,10 @@ def run_ppe_chat_send(req: dict):
     web_search = bool(req.get("webSearch"))
     deep_research = bool(req.get("deepResearch"))
     thinking = bool(req.get("thinking"))
-    if not access_token or not conv_id or not content:
-        print(json.dumps({"ok": False, "error": "accessToken, conversationId, and content are required"}))
+    kind = "citation-chat" if req.get("kind") == "research" else "chat"
+    files = req.get("files") or []
+    if not access_token or not conv_id or (not content and not files):
+        print(json.dumps({"ok": False, "error": "accessToken, conversationId, and content or files are required"}))
         return
     try:
         session = _ppe_session(access_token)
@@ -1619,14 +1731,19 @@ def run_ppe_chat_send(req: dict):
             ("deepResearch", "true" if deep_research else "false"),
             ("thinking", "true" if thinking else "false"),
         ]
-        body, ct = _build_multipart_action(fields, None)
+        uploads = [
+            (str(f.get("name") or "file"), str(f.get("mimeType") or "application/octet-stream"), base64.b64decode(f.get("base64") or ""))
+            for f in files
+            if isinstance(f, dict) and f.get("base64")
+        ]
+        body, ct = _build_multipart_rest(fields, uploads)
         headers = _ppe_api_headers(access_token, json_ct=False)
         headers["Content-Type"] = ct
         r = session.post(
-            f"{PPE_API}/v1/chat/conversations/{conv_id}/messages",
+            f"{PPE_API}/v1/{kind}/conversations/{conv_id}/messages",
             headers=headers,
             data=body,
-            timeout=120,
+            timeout=180,
         )
         if r.status_code in (401, 403):
             print(json.dumps({"ok": False, "error": f"status {r.status_code}: session expired or unauthorized"}))
@@ -1634,8 +1751,8 @@ def run_ppe_chat_send(req: dict):
         if r.status_code >= 400:
             print(json.dumps({"ok": False, "error": f"HTTP {r.status_code}: {r.text[:300]}"}))
             return
-        reply_text = _parse_chat_sse(r.text)
-        print(json.dumps({"ok": True, "reply": reply_text}))
+        reply_text, reply_files = _parse_agent_stream(r.text)
+        print(json.dumps({"ok": True, "reply": reply_text, "files": reply_files}))
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
 
@@ -1855,6 +1972,9 @@ def main():
         return
     if req.get("mode") == "ppe-chat-send":
         run_ppe_chat_send(req)
+        return
+    if req.get("mode") == "ppe-attachment":
+        run_ppe_attachment(req)
         return
     if req.get("mode") in _PPE_ACTION_DISPATCH:
         path, action_name, args_fn, transform_fn, fallback = _PPE_ACTION_DISPATCH[req["mode"]]
