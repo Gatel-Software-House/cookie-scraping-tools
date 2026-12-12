@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
+import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import { Check, ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Eye, EyeOff, FileText, RefreshCw, Square, Upload } from "lucide-react";
@@ -462,6 +463,9 @@ export function AppsExplorer({
   const [hasFetchedList, setHasFetchedList] = useState(false);
   const [fetchJob, setFetchJob] = useState<BackupJobDto | null>(null);
   const [serverDelaySec, setServerDelaySec] = useState(30);
+  const [delayBounds, setDelayBounds] = useState({ min: 0, max: 900 });
+  const [delayInput, setDelayInput] = useState("30");
+  const delayEditedRef = useRef(false);
   const [jobBusy, setJobBusy] = useState(false);
   const [clockTick, setClockTick] = useState(() => Math.floor(Date.now() / 1000));
   const lastJobRef = useRef<{ id: string; status: string; completed: number } | null>(null);
@@ -609,6 +613,8 @@ export function AppsExplorer({
     try {
       const res = await api.fetchJob(accountId);
       setServerDelaySec(res.delaySec);
+      setDelayBounds({ min: res.minDelaySec, max: res.maxDelaySec });
+      if (!delayEditedRef.current) setDelayInput(String(res.delaySec));
       setFetchJob(res.job);
       const prev = lastJobRef.current;
       const cur = res.job;
@@ -657,6 +663,13 @@ export function AppsExplorer({
     };
   }, [jobRunning, syncFetchJob]);
 
+  const activeDelaySec = (() => {
+    const n = Math.floor(Number(delayInput));
+    if (delayInput.trim() === "" || !Number.isFinite(n)) return null;
+    if (n < delayBounds.min || n > delayBounds.max) return null;
+    return n;
+  })();
+
   async function toggleServerFetchJob(opts: { appId?: string; source: CatalogSource; kind: FetchJobKind; refresh?: boolean }) {
     if (thisRunning) {
       setJobBusy(true);
@@ -670,9 +683,17 @@ export function AppsExplorer({
       }
       return;
     }
+    if (activeDelaySec === null) {
+      toast.error("Invalid delay", `Enter a delay between ${delayBounds.min} and ${delayBounds.max} seconds.`);
+      return;
+    }
     setJobBusy(true);
     try {
-      const { job } = await api.startFetchJob(accountId, opts);
+      if (isAdmin && activeDelaySec !== serverDelaySec) {
+        await api.setWorkerSettings({ fetchDelaySec: activeDelaySec }).then(() => setServerDelaySec(activeDelaySec)).catch(() => {});
+      }
+      const { job } = await api.startFetchJob(accountId, { ...opts, delaySec: activeDelaySec });
+      delayEditedRef.current = false;
       lastJobRef.current = { id: job.id, status: job.status, completed: job.completed };
       setFetchJob(job);
       toast.success(
@@ -743,6 +764,32 @@ export function AppsExplorer({
   const itemPageNow = Math.min(itemPage, Math.max(1, Math.ceil(filteredItems.length / ITEMS_PAGE)));
   const pagedItems = filteredItems.slice((itemPageNow - 1) * ITEMS_PAGE, itemPageNow * ITEMS_PAGE);
 
+  const delayLabelSec = activeDelaySec ?? serverDelaySec;
+
+  const renderDelayControl = (disabled: boolean) => (
+    <label
+      className="flex items-center gap-1.5 text-xs text-muted-foreground"
+      title={`Delay between requests (${delayBounds.min}–${delayBounds.max}s)`}
+    >
+      <span>Delay</span>
+      <Input
+        type="number"
+        min={delayBounds.min}
+        max={delayBounds.max}
+        step={1}
+        disabled={disabled}
+        aria-label="Fetch delay in seconds"
+        className="h-8 w-16 px-2 text-xs tabular-nums"
+        value={delayInput}
+        onChange={(e) => {
+          delayEditedRef.current = true;
+          setDelayInput(e.target.value);
+        }}
+      />
+      <span>s</span>
+    </label>
+  );
+
   const renderAppJobButtons = (kind: FetchJobKind) => {
     if (!selectedApp || !items || items.length === 0) return null;
     const isThisKindRunning = thisAppJobRunning && fetchJob?.kind === kind;
@@ -766,16 +813,17 @@ export function AppsExplorer({
     const noun = kind === "creds" ? "credentials" : "cookie slots";
     return (
       <>
+        {renderDelayControl(otherJobActive)}
         {unfetchedCount > 0 && (
           <Button
             size="sm"
             variant={fetchedCount > 0 ? "outline" : "secondary"}
             disabled={otherJobActive}
             onClick={() => void toggleServerFetchJob({ appId: selectedApp.appId, source: selectedSource, kind, refresh: false })}
-            title={`Fetch unfetched ${noun} in background (${serverDelaySec}s worker delay)`}
+            title={`Fetch unfetched ${noun} in background (${delayLabelSec}s worker delay)`}
           >
             <RefreshCw className="size-3.5" />
-            {fetchedCount > 0 ? `Fetch missing (${unfetchedCount})` : `Fetch all (${serverDelaySec}s)`}
+            {fetchedCount > 0 ? `Fetch missing (${unfetchedCount})` : `Fetch all (${delayLabelSec}s)`}
           </Button>
         )}
         {fetchedCount > 0 && (
@@ -784,10 +832,10 @@ export function AppsExplorer({
             variant="secondary"
             disabled={otherJobActive}
             onClick={() => void toggleServerFetchJob({ appId: selectedApp.appId, source: selectedSource, kind, refresh: true })}
-            title={`Refresh all ${noun} in background (${serverDelaySec}s worker delay)`}
+            title={`Refresh all ${noun} in background (${delayLabelSec}s worker delay)`}
           >
             <RefreshCw className="size-3.5" />
-            {`Refresh all (${serverDelaySec}s)`}
+            {`Refresh all (${delayLabelSec}s)`}
           </Button>
         )}
       </>
@@ -1102,25 +1150,26 @@ export function AppsExplorer({
                 </Button>
               ) : (
                 <>
+                  {renderDelayControl(jobBusy || otherRunning || (thisRunning && !!fetchJob?.scopeAppId))}
                   <Button
                     size="sm"
                     variant="outline"
                     disabled={jobBusy || otherRunning || (thisRunning && !!fetchJob?.scopeAppId)}
                     onClick={() => void toggleServerFetchJob({ source: activeSource, kind: "cookies", refresh: false })}
-                    title={`Fetch unfetched cookies across all cookie apps in background (${serverDelaySec}s worker delay)`}
+                    title={`Fetch unfetched cookies across all cookie apps in background (${delayLabelSec}s worker delay)`}
                   >
                     <RefreshCw className="size-3.5" />
-                    {`Fetch missing (${serverDelaySec}s)`}
+                    {`Fetch missing (${delayLabelSec}s)`}
                   </Button>
                   <Button
                     size="sm"
                     variant="secondary"
                     disabled={jobBusy || otherRunning || (thisRunning && !!fetchJob?.scopeAppId)}
                     onClick={() => void toggleServerFetchJob({ source: activeSource, kind: "cookies", refresh: true })}
-                    title={`Fetch missing and refresh all existing cookies across all cookie apps in background (${serverDelaySec}s worker delay)`}
+                    title={`Fetch missing and refresh all existing cookies across all cookie apps in background (${delayLabelSec}s worker delay)`}
                   >
                     <RefreshCw className="size-3.5" />
-                    {`Refresh all cookies (${serverDelaySec}s)`}
+                    {`Refresh all cookies (${delayLabelSec}s)`}
                   </Button>
                 </>
               )}

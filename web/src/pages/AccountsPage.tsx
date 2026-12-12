@@ -134,7 +134,7 @@ function AutoCheckSettingsCard() {
               />
             </div>
             <div className="flex flex-wrap gap-1">
-              {[10, 30, 60, 120].filter((s) => s >= settings.minFetchDelaySec && s <= settings.maxFetchDelaySec).map((s) => (
+              {[0, 1, 5, 10, 30, 60, 120].filter((s) => s >= settings.minFetchDelaySec && s <= settings.maxFetchDelaySec).map((s) => (
                 <Button key={s} type="button" size="sm" variant={Number(fetchDelay) === s ? "secondary" : "ghost"} onClick={() => setFetchDelay(String(s))}>
                   {s}s
                 </Button>
